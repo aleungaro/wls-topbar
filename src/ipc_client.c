@@ -1,0 +1,313 @@
+#define _GNU_SOURCE
+#include "scrolltb.h"
+
+#include <ctype.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+/* ---------- Minimal Zero-Dep JSON Field Extractors ---------- */
+
+static const char *find_json_key(const char *start, const char *end, const char *key) {
+    char pat[64];
+    int plen = snprintf(pat, sizeof(pat), "\"%s\":", key);
+    if (plen <= 0 || (size_t)plen >= sizeof(pat)) return NULL;
+
+    const char *p = start;
+    while (p && p < end) {
+        const char *hit = strstr(p, pat);
+        if (!hit || hit >= end) return NULL;
+        const char *val = hit + plen;
+        while (val < end && isspace((unsigned char)*val)) val++;
+        return val;
+    }
+    return NULL;
+}
+
+static bool parse_json_bool(const char *start, const char *end, const char *key, bool *out) {
+    const char *v = find_json_key(start, end, key);
+    if (!v) return false;
+    if (strncmp(v, "true", 4) == 0) { *out = true; return true; }
+    if (strncmp(v, "false", 5) == 0) { *out = false; return true; }
+    return false;
+}
+
+static bool parse_json_int(const char *start, const char *end, const char *key, int *out) {
+    const char *v = find_json_key(start, end, key);
+    if (!v) return false;
+    char *ep = NULL;
+    long val = strtol(v, &ep, 10);
+    if (ep == v) return false;
+    *out = (int)val;
+    return true;
+}
+
+static bool parse_json_str(const char *start, const char *end, const char *key,
+                           char *out, size_t cap) {
+    if (cap == 0) return false;
+    const char *v = find_json_key(start, end, key);
+    if (!v || *v != '"') return false;
+    v++;
+
+    size_t pos = 0;
+    while (v < end && *v && *v != '"') {
+        char ch = *v++;
+        if (ch == '\\' && v < end && *v) {
+            char esc = *v++;
+            if (esc == '"' || esc == '\\' || esc == '/') ch = esc;
+            else if (esc == 'n') ch = ' ';
+            else if (esc == 'r') continue;
+            else if (esc == 't') ch = ' ';
+            else if (esc == 'u' && v + 4 <= end) {
+                v += 4; /* Skip \uXXXX control escape cleanly */
+                continue;
+            } else {
+                ch = esc;
+            }
+        }
+        if (pos + 1 < cap) {
+            out[pos++] = ch;
+        }
+    }
+    out[pos] = '\0';
+    return true;
+}
+
+static const char *find_matching_delim(const char *p, const char *end, char open_c, char close_c) {
+    if (!p || p >= end || *p != open_c) return NULL;
+    int depth = 0;
+    bool in_str = false;
+    while (p < end && *p) {
+        char c = *p;
+        if (in_str) {
+            if (c == '\\' && p + 1 < end) {
+                p += 2;
+                continue;
+            }
+            if (c == '"') in_str = false;
+        } else {
+            if (c == '"') in_str = true;
+            else if (c == open_c) depth++;
+            else if (c == close_c) {
+                depth--;
+                if (depth == 0) return p;
+            }
+        }
+        p++;
+    }
+    return NULL;
+}
+
+bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out) {
+    if (!line || !out) return false;
+    size_t len = strlen(line);
+    const char *end = line + len;
+
+    char type[32] = { 0 };
+    if (!parse_json_str(line, end, "type", type, sizeof(type)) ||
+        strcmp(type, "state") != 0) {
+        return false;
+    }
+
+    struct stb_wm_state next;
+    memset(&next, 0, sizeof(next));
+    next.connected = true;
+    next.focused_column = -1;
+
+    parse_json_bool(line, end, "overview", &next.overview);
+    parse_json_bool(line, end, "fullscreen", &next.fullscreen);
+    parse_json_int(line, end, "workspace_index", &next.workspace_index);
+    parse_json_int(line, end, "workspace_count", &next.workspace_count);
+
+    const char *foc = find_json_key(line, end, "focused");
+    if (foc && *foc == '{') {
+        const char *foc_end = find_matching_delim(foc, end, '{', '}');
+        if (foc_end) {
+            next.has_focused = true;
+            parse_json_str(foc, foc_end, "app_id", next.focused_app, sizeof(next.focused_app));
+            parse_json_str(foc, foc_end, "title", next.focused_title, sizeof(next.focused_title));
+            parse_json_bool(foc, foc_end, "floating", &next.focused_floating);
+            parse_json_bool(foc, foc_end, "sticky", &next.focused_sticky);
+            parse_json_bool(foc, foc_end, "maximized", &next.focused_maximized);
+            parse_json_int(foc, foc_end, "column", &next.focused_column);
+        }
+    }
+
+    const char *wss = find_json_key(line, end, "workspaces");
+    if (wss && *wss == '[') {
+        const char *wss_end = find_matching_delim(wss, end, '[', ']');
+        if (wss_end) {
+            const char *p = wss + 1;
+            while (p < wss_end && next.ws_len < STB_MAX_WORKSPACES) {
+                while (p < wss_end && *p != '{') p++;
+                if (p >= wss_end) break;
+                const char *obj_end = find_matching_delim(p, wss_end, '{', '}');
+                if (!obj_end) break;
+
+                struct stb_workspace_info *wsi = &next.workspaces[next.ws_len];
+                wsi->focused_column = -1;
+                parse_json_int(p, obj_end, "index", &wsi->index);
+                parse_json_bool(p, obj_end, "active", &wsi->active);
+                parse_json_int(p, obj_end, "columns", &wsi->columns);
+                parse_json_int(p, obj_end, "focused_column", &wsi->focused_column);
+                next.ws_len++;
+                p = obj_end + 1;
+            }
+        }
+    }
+
+    *out = next;
+    return true;
+}
+
+/* ---------- Socket Discovery & Non-Blocking Stream ---------- */
+
+static bool discover_socket(const char *override_sock, char *out, size_t cap) {
+    if (override_sock && override_sock[0] != '\0') {
+        snprintf(out, cap, "%s", override_sock);
+        return true;
+    }
+    const char *env = getenv("SCROLLWM_SOCKET");
+    if (env && env[0] != '\0') {
+        snprintf(out, cap, "%s", env);
+        return true;
+    }
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    const char *wd = getenv("WAYLAND_DISPLAY");
+    if (xdg && xdg[0] != '\0' && wd && wd[0] != '\0') {
+        char exact[256];
+        snprintf(exact, sizeof(exact), "%s/scrollwm-%s.sock", xdg, wd);
+        if (access(exact, R_OK | W_OK) == 0) {
+            snprintf(out, cap, "%s", exact);
+            return true;
+        }
+    }
+    const char *dir_path = (xdg && xdg[0] != '\0') ? xdg : "/tmp";
+    DIR *dir = opendir(dir_path);
+    if (!dir) return false;
+    struct dirent *ent;
+    bool found = false;
+    while ((ent = readdir(dir)) != NULL) {
+        size_t n = strlen(ent->d_name);
+        if (strncmp(ent->d_name, "scrollwm-", 9) == 0 && n > 14 && n < 120 &&
+            strcmp(ent->d_name + n - 5, ".sock") == 0) {
+            snprintf(out, cap, "%.120s/%.120s", dir_path, ent->d_name);
+            found = true;
+            break;
+        }
+    }
+    closedir(dir);
+    return found;
+}
+
+void stb_ipc_init(struct stb_ipc *ipc) {
+    memset(ipc, 0, sizeof(*ipc));
+    ipc->fd = -1;
+}
+
+void stb_ipc_disconnect(struct stb_ipc *ipc) {
+    if (!ipc) return;
+    if (ipc->fd >= 0) {
+        close(ipc->fd);
+        ipc->fd = -1;
+    }
+    ipc->in_len = 0;
+    ipc->state.connected = false;
+}
+
+bool stb_ipc_connect(struct stb_ipc *ipc, const char *override_sock) {
+    if (!ipc) return false;
+    stb_ipc_disconnect(ipc);
+
+    if (!discover_socket(override_sock, ipc->sock_path, sizeof(ipc->sock_path))) {
+        return false;
+    }
+
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (fd < 0) return false;
+
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof(addr));
+    addr.sun_family = AF_UNIX;
+    if (strlen(ipc->sock_path) >= sizeof(addr.sun_path)) {
+        close(fd);
+        return false;
+    }
+    memcpy(addr.sun_path, ipc->sock_path, strlen(ipc->sock_path) + 1);
+
+    if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        close(fd);
+        return false;
+    }
+
+    const char *sub = "subscribe\n";
+    if (send(fd, sub, strlen(sub), MSG_NOSIGNAL) != (ssize_t)strlen(sub)) {
+        close(fd);
+        return false;
+    }
+
+    ipc->fd = fd;
+    ipc->state.connected = true;
+    fprintf(stderr, "[scrolltb] connected to scrollwm IPC: %s\n", ipc->sock_path);
+    return true;
+}
+
+bool stb_ipc_poll_read(struct stb_ipc *ipc) {
+    if (!ipc || ipc->fd < 0) return false;
+    bool updated = false;
+
+    for (;;) {
+        size_t avail = sizeof(ipc->in_buf) - 1 - ipc->in_len;
+        if (avail == 0) {
+            ipc->in_len = 0;
+            avail = sizeof(ipc->in_buf) - 1;
+        }
+        ssize_t n = recv(ipc->fd, ipc->in_buf + ipc->in_len, avail, MSG_DONTWAIT);
+        if (n < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            stb_ipc_disconnect(ipc);
+            return true;
+        }
+        if (n == 0) {
+            stb_ipc_disconnect(ipc);
+            return true;
+        }
+        ipc->in_len += (size_t)n;
+        ipc->in_buf[ipc->in_len] = '\0';
+
+        char *nl;
+        while ((nl = memchr(ipc->in_buf, '\n', ipc->in_len)) != NULL) {
+            *nl = '\0';
+            if (stb_ipc_parse_state_json(ipc->in_buf, &ipc->state)) {
+                updated = true;
+            }
+            size_t consumed = (size_t)(nl - ipc->in_buf) + 1;
+            size_t rem = ipc->in_len - consumed;
+            if (rem > 0) memmove(ipc->in_buf, ipc->in_buf + consumed, rem);
+            ipc->in_len = rem;
+            ipc->in_buf[ipc->in_len] = '\0';
+        }
+    }
+    return updated;
+}
+
+bool stb_ipc_send_action(struct stb_ipc *ipc, const char *action_cmd) {
+    if (!ipc || ipc->fd < 0 || !action_cmd || !*action_cmd) return false;
+    char msg[256];
+    int n = snprintf(msg, sizeof(msg), "action %s\n", action_cmd);
+    if (n <= 0 || (size_t)n >= sizeof(msg)) return false;
+    ssize_t sent = send(ipc->fd, msg, (size_t)n, MSG_NOSIGNAL | MSG_DONTWAIT);
+    if (sent != (ssize_t)n) {
+        if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+            stb_ipc_disconnect(ipc);
+        }
+        return false;
+    }
+    return true;
+}

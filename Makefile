@@ -1,0 +1,64 @@
+CC      := gcc
+SCANNER := wayland-scanner
+BUILD   := build
+PROTO   := protocols
+SRC     := src
+
+PKG_DEPS := wayland-client freetype2
+CFLAGS   := -std=c11 -O2 -g -Wall -Wextra -Wpedantic -Wno-unused-parameter \
+            -D_POSIX_C_SOURCE=200809L -I$(SRC) -I$(BUILD) \
+            $(shell pkg-config --cflags $(PKG_DEPS))
+LDFLAGS  := $(shell pkg-config --libs $(PKG_DEPS)) -lm
+
+PROTO_HDRS := \
+	$(BUILD)/xdg-shell-client-protocol.h \
+	$(BUILD)/wlr-layer-shell-unstable-v1-client-protocol.h \
+	$(BUILD)/fractional-scale-v1-client-protocol.h \
+	$(BUILD)/viewporter-client-protocol.h
+
+PROTO_SRCS := \
+	$(BUILD)/xdg-shell-protocol.c \
+	$(BUILD)/wlr-layer-shell-unstable-v1-protocol.c \
+	$(BUILD)/fractional-scale-v1-protocol.c \
+	$(BUILD)/viewporter-protocol.c
+
+APP_SRCS := \
+	$(SRC)/main.c \
+	$(SRC)/config.c \
+	$(SRC)/render.c \
+	$(SRC)/ipc_client.c \
+	$(SRC)/sysinfo.c
+
+APP_OBJS   := $(patsubst $(SRC)/%.c,$(BUILD)/%.o,$(APP_SRCS))
+PROTO_OBJS := $(patsubst $(BUILD)/%.c,$(BUILD)/%.o,$(PROTO_SRCS))
+
+.PHONY: all clean test
+
+all: $(BUILD)/scrolltb
+
+$(BUILD):
+	@mkdir -p $(BUILD)
+
+$(BUILD)/%-client-protocol.h: $(PROTO)/%.xml | $(BUILD)
+	$(SCANNER) client-header $< $@
+
+$(BUILD)/%-protocol.c: $(PROTO)/%.xml | $(BUILD)
+	$(SCANNER) private-code $< $@
+
+$(BUILD)/%.o: $(SRC)/%.c $(SRC)/scrolltb.h $(PROTO_HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/%-protocol.o: $(BUILD)/%-protocol.c | $(BUILD)
+	$(CC) $(CFLAGS) -Wno-pedantic -c $< -o $@
+
+$(BUILD)/scrolltb: $(APP_OBJS) $(PROTO_OBJS)
+	$(CC) $^ $(LDFLAGS) -o $@
+
+$(BUILD)/test_scrolltb: tests/test_scrolltb.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/scrolltb.h | $(BUILD)
+	$(CC) $(CFLAGS) tests/test_scrolltb.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c -lm -o $@
+
+test: $(BUILD)/test_scrolltb
+	./$(BUILD)/test_scrolltb
+
+clean:
+	rm -rf $(BUILD)

@@ -1,0 +1,278 @@
+#include "scrolltb.h"
+
+#include <ctype.h>
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+static const char *DEFAULT_CONFIG_TEXT =
+    "# scrolltb configuration (v0.1 — macOS-inspired top bar for scrollwm & Wayland)\n"
+    "# Lookup order:\n"
+    "#   1. --config <path> (or -c <path>)\n"
+    "#   2. $SCROLLTB_CONFIG\n"
+    "#   3. $XDG_CONFIG_HOME/scrolltb/config.conf (default: ~/.config/scrolltb/config.conf)\n"
+    "\n"
+    "height          = 30\n"
+    "font_size       = 13\n"
+    "font            = auto\n"
+    "font_bold       = auto\n"
+    "\n"
+    "bg_color        = #12151CE8\n"
+    "border_color    = #FFFFFF1A\n"
+    "fg_color        = #EDF1F7FF\n"
+    "muted_color     = #9AA5B8FF\n"
+    "accent_color    = #7FC8FFFF\n"
+    "hover_color     = #FFFFFF18\n"
+    "\n"
+    "clock_format    = %a %b %e  %H:%M\n"
+    "clock_seconds   = false\n"
+    "show_title      = true\n"
+    "show_workspaces = true\n"
+    "show_cpu        = true\n"
+    "show_ram        = true\n"
+    "show_net        = true\n"
+    "show_volume     = true\n"
+    "show_battery    = true\n";
+
+static char *trim(char *s) {
+    while (*s && isspace((unsigned char)*s)) s++;
+    size_t n = strlen(s);
+    while (n > 0 && isspace((unsigned char)s[n - 1])) s[--n] = '\0';
+    return s;
+}
+
+static bool streq_ci(const char *a, const char *b) {
+    while (*a && *b) {
+        if (tolower((unsigned char)*a) != tolower((unsigned char)*b)) return false;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+static bool parse_bool(const char *val, bool *out) {
+    if (streq_ci(val, "true") || streq_ci(val, "yes") || strcmp(val, "1") == 0) {
+        *out = true;
+        return true;
+    }
+    if (streq_ci(val, "false") || streq_ci(val, "no") || strcmp(val, "0") == 0) {
+        *out = false;
+        return true;
+    }
+    return false;
+}
+
+static bool parse_hex_color(const char *s, struct stb_color *out) {
+    if (!s) return false;
+    if (*s == '#') s++;
+    size_t len = strlen(s);
+    if (len != 6 && len != 8) return false;
+    for (size_t i = 0; i < len; i++) {
+        if (!isxdigit((unsigned char)s[i])) return false;
+    }
+    unsigned long v = strtoul(s, NULL, 16);
+    if (len == 6) {
+        out->r = (uint8_t)((v >> 16) & 0xFFu);
+        out->g = (uint8_t)((v >> 8) & 0xFFu);
+        out->b = (uint8_t)(v & 0xFFu);
+        out->a = 255;
+    } else {
+        out->r = (uint8_t)((v >> 24) & 0xFFu);
+        out->g = (uint8_t)((v >> 16) & 0xFFu);
+        out->b = (uint8_t)((v >> 8) & 0xFFu);
+        out->a = (uint8_t)(v & 0xFFu);
+    }
+    return true;
+}
+
+void stb_config_free(struct stb_config *cfg) {
+    if (!cfg) return;
+    free(cfg->font_path);      cfg->font_path = NULL;
+    free(cfg->font_bold_path); cfg->font_bold_path = NULL;
+    free(cfg->path);           cfg->path = NULL;
+}
+
+void stb_config_init_defaults(struct stb_config *cfg) {
+    memset(cfg, 0, sizeof(*cfg));
+    cfg->height       = 30;
+    cfg->font_size    = 13;
+    cfg->bg_color     = (struct stb_color){ 0x12, 0x15, 0x1C, 0xE8 };
+    cfg->border_color = (struct stb_color){ 0xFF, 0xFF, 0xFF, 0x1A };
+    cfg->fg_color     = (struct stb_color){ 0xED, 0xF1, 0xF7, 0xFF };
+    cfg->muted_color  = (struct stb_color){ 0x9A, 0xA5, 0xB8, 0xFF };
+    cfg->accent_color = (struct stb_color){ 0x7F, 0xC8, 0xFF, 0xFF };
+    cfg->hover_color  = (struct stb_color){ 0xFF, 0xFF, 0xFF, 0x18 };
+    snprintf(cfg->clock_format, sizeof(cfg->clock_format), "%s", "%a %b %e  %H:%M");
+    cfg->clock_seconds   = false;
+    cfg->show_title      = true;
+    cfg->show_workspaces = true;
+    cfg->show_cpu        = true;
+    cfg->show_ram        = true;
+    cfg->show_net        = true;
+    cfg->show_volume     = true;
+    cfg->show_battery    = true;
+}
+
+bool stb_config_load_file(struct stb_config *cfg, const char *path) {
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+
+    struct stb_config next;
+    stb_config_init_defaults(&next);
+    next.path = strdup(path);
+
+    char line[512];
+    int lineno = 0;
+    bool ok = true;
+
+    while (fgets(line, sizeof(line), f)) {
+        lineno++;
+        /* Strip comments ONLY when '#' is at start of line or preceded by whitespace
+         * so hex colors like #12151CE8 are preserved cleanly! */
+        for (char *p = line; *p; p++) {
+            if (*p == '#' && (p == line || isspace((unsigned char)p[-1]))) {
+                /* Keep '#RRGGBB' right after '=' */
+                char *eq_before = strchr(line, '=');
+                if (!eq_before || p < eq_before) {
+                    *p = '\0';
+                    break;
+                }
+                /* If after '=', check if it looks like a hex color (6 or 8 hex digits) */
+                int hex_cnt = 0;
+                while (isxdigit((unsigned char)p[1 + hex_cnt])) hex_cnt++;
+                if (hex_cnt != 6 && hex_cnt != 8) {
+                    *p = '\0';
+                    break;
+                }
+            }
+        }
+
+        char *s = trim(line);
+        if (*s == '\0') continue;
+
+        char *eq = strchr(s, '=');
+        if (!eq) {
+            fprintf(stderr, "[scrolltb] %s:%d: expected 'key = value'\n", path, lineno);
+            ok = false;
+            break;
+        }
+        *eq = '\0';
+        char *key = trim(s);
+        char *val = trim(eq + 1);
+
+        if (streq_ci(key, "height")) {
+            int h = atoi(val);
+            if (h < 20 || h > 64) { ok = false; break; }
+            next.height = h;
+        } else if (streq_ci(key, "font_size")) {
+            int fs = atoi(val);
+            if (fs < 8 || fs > 32) { ok = false; break; }
+            next.font_size = fs;
+        } else if (streq_ci(key, "font")) {
+            free(next.font_path);
+            next.font_path = (streq_ci(val, "auto") || *val == '\0') ? NULL : strdup(val);
+        } else if (streq_ci(key, "font_bold")) {
+            free(next.font_bold_path);
+            next.font_bold_path = (streq_ci(val, "auto") || *val == '\0') ? NULL : strdup(val);
+        } else if (streq_ci(key, "bg_color")) {
+            if (!parse_hex_color(val, &next.bg_color)) { ok = false; break; }
+        } else if (streq_ci(key, "border_color")) {
+            if (!parse_hex_color(val, &next.border_color)) { ok = false; break; }
+        } else if (streq_ci(key, "fg_color")) {
+            if (!parse_hex_color(val, &next.fg_color)) { ok = false; break; }
+        } else if (streq_ci(key, "muted_color")) {
+            if (!parse_hex_color(val, &next.muted_color)) { ok = false; break; }
+        } else if (streq_ci(key, "accent_color")) {
+            if (!parse_hex_color(val, &next.accent_color)) { ok = false; break; }
+        } else if (streq_ci(key, "hover_color")) {
+            if (!parse_hex_color(val, &next.hover_color)) { ok = false; break; }
+        } else if (streq_ci(key, "clock_format")) {
+            snprintf(next.clock_format, sizeof(next.clock_format), "%s", val);
+        } else if (streq_ci(key, "clock_seconds")) {
+            if (!parse_bool(val, &next.clock_seconds)) { ok = false; break; }
+        } else if (streq_ci(key, "show_title")) {
+            if (!parse_bool(val, &next.show_title)) { ok = false; break; }
+        } else if (streq_ci(key, "show_workspaces")) {
+            if (!parse_bool(val, &next.show_workspaces)) { ok = false; break; }
+        } else if (streq_ci(key, "show_cpu")) {
+            if (!parse_bool(val, &next.show_cpu)) { ok = false; break; }
+        } else if (streq_ci(key, "show_ram")) {
+            if (!parse_bool(val, &next.show_ram)) { ok = false; break; }
+        } else if (streq_ci(key, "show_net")) {
+            if (!parse_bool(val, &next.show_net)) { ok = false; break; }
+        } else if (streq_ci(key, "show_volume")) {
+            if (!parse_bool(val, &next.show_volume)) { ok = false; break; }
+        } else if (streq_ci(key, "show_battery")) {
+            if (!parse_bool(val, &next.show_battery)) { ok = false; break; }
+        } else {
+            fprintf(stderr, "[scrolltb] %s:%d: unknown key '%s'\n", path, lineno, key);
+            ok = false;
+            break;
+        }
+    }
+
+    fclose(f);
+    if (!ok) {
+        stb_config_free(&next);
+        return false;
+    }
+
+    stb_config_free(cfg);
+    *cfg = next;
+    return true;
+}
+
+static bool mkdir_p(const char *dir) {
+    char tmp[512];
+    size_t len = strlen(dir);
+    if (len == 0 || len >= sizeof(tmp)) return false;
+    memcpy(tmp, dir, len + 1);
+    for (char *p = tmp + 1; *p; p++) {
+        if (*p == '/') {
+            *p = '\0';
+            if (mkdir(tmp, 0755) < 0 && errno != EEXIST) return false;
+            *p = '/';
+        }
+    }
+    return (mkdir(tmp, 0755) == 0 || errno == EEXIST);
+}
+
+bool stb_config_load_auto(struct stb_config *cfg, const char *override_path) {
+    stb_config_init_defaults(cfg);
+
+    if (override_path) {
+        return stb_config_load_file(cfg, override_path);
+    }
+    const char *env = getenv("SCROLLTB_CONFIG");
+    if (env && env[0] != '\0') {
+        return stb_config_load_file(cfg, env);
+    }
+
+    char dir[512];
+    char path[560];
+    const char *xdg = getenv("XDG_CONFIG_HOME");
+    const char *home = getenv("HOME");
+    if (xdg && xdg[0] != '\0') {
+        snprintf(dir, sizeof(dir), "%s/scrolltb", xdg);
+    } else if (home && home[0] != '\0') {
+        snprintf(dir, sizeof(dir), "%s/.config/scrolltb", home);
+    } else {
+        return true;
+    }
+
+    snprintf(path, sizeof(path), "%s/config.conf", dir);
+    if (access(path, R_OK) != 0 && mkdir_p(dir)) {
+        FILE *f = fopen(path, "wx");
+        if (f) {
+            fwrite(DEFAULT_CONFIG_TEXT, 1, strlen(DEFAULT_CONFIG_TEXT), f);
+            fclose(f);
+            fprintf(stderr, "[scrolltb] created default config at %s\n", path);
+        }
+    }
+    if (access(path, R_OK) == 0) {
+        stb_config_load_file(cfg, path);
+    }
+    return true;
+}

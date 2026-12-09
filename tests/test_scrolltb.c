@@ -1,0 +1,74 @@
+#include "scrolltb.h"
+
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+static void test_config_parser(void) {
+    struct stb_config cfg;
+    stb_config_init_defaults(&cfg);
+    assert(stb_config_load_file(&cfg, "config.conf"));
+    assert(cfg.height == 30);
+    assert(cfg.font_size == 13);
+    assert(cfg.bg_color.r == 0x12 && cfg.bg_color.a == 0xE8);
+    assert(cfg.accent_color.r == 0x7F && cfg.accent_color.g == 0xC8);
+    assert(cfg.show_title && cfg.show_workspaces && cfg.show_cpu && cfg.show_ram);
+
+    const char *bad = "/tmp/scrolltb_bad.conf";
+    FILE *f = fopen(bad, "w");
+    assert(f);
+    fprintf(f, "height = 5\n");
+    fclose(f);
+    assert(!stb_config_load_file(&cfg, bad));
+    assert(cfg.height == 30); /* Transactional rollback preserved previous config */
+    unlink(bad);
+
+    stb_config_free(&cfg);
+    printf("[PASS] scrolltb config parser & hex color preservation\n");
+}
+
+static void test_ipc_json_parser(void) {
+    const char *sample =
+        "{\"type\":\"state\",\"output\":{\"width\":3840,\"height\":2160,\"scale\":1.50,\"hz\":120,\"drm\":true},"
+        "\"overview\":true,\"fullscreen\":false,\"workspace_index\":1,\"workspace_count\":3,"
+        "\"focused\":{\"app_id\":\"org.mozilla.firefox\",\"title\":\"Docs \\\"v0.5\\\" \\\\ tab\","
+        "\"floating\":true,\"sticky\":true,\"fullscreen\":false,\"maximized\":false,\"column\":2},"
+        "\"workspaces\":[{\"index\":0,\"active\":false,\"columns\":2,\"focused_column\":0},"
+        "{\"index\":1,\"active\":true,\"columns\":3,\"focused_column\":2}]}\n";
+
+    struct stb_wm_state st;
+    assert(stb_ipc_parse_state_json(sample, &st));
+    assert(st.connected && st.overview && !st.fullscreen);
+    assert(st.workspace_index == 1 && st.workspace_count == 3);
+    assert(st.has_focused);
+    assert(strcmp(st.focused_app, "org.mozilla.firefox") == 0);
+    assert(strcmp(st.focused_title, "Docs \"v0.5\" \\ tab") == 0);
+    assert(st.focused_floating && st.focused_sticky && st.focused_column == 2);
+    assert(st.ws_len == 2);
+    assert(st.workspaces[0].index == 0 && !st.workspaces[0].active && st.workspaces[0].columns == 2);
+    assert(st.workspaces[1].index == 1 && st.workspaces[1].active &&
+           st.workspaces[1].columns == 3 && st.workspaces[1].focused_column == 2);
+
+    /* Non-state messages are ignored safely */
+    assert(!stb_ipc_parse_state_json("{\"ok\":true}", &st));
+    printf("[PASS] scrolltb NDJSON IPC state parser & unescaping\n");
+}
+
+static void test_sysinfo_probes(void) {
+    struct stb_sysinfo si;
+    stb_sysinfo_init(&si);
+    assert(si.cpu_pct >= 0 && si.cpu_pct <= 100);
+    assert(si.ram_total_gb > 0.0);
+    printf("[PASS] scrolltb native /proc + /sys probes (RAM %.1f/%.1fG, net=%s)\n",
+           si.ram_used_gb, si.ram_total_gb, si.net_up ? "up" : "off");
+}
+
+int main(void) {
+    test_config_parser();
+    test_ipc_json_parser();
+    test_sysinfo_probes();
+    printf("All scrolltb v0.1 tests passed!\n");
+    return 0;
+}

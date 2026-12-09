@@ -1,0 +1,721 @@
+#include "scrolltb.h"
+
+#include <ctype.h>
+#include <ft2build.h>
+#include FT_FREETYPE_H
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define GLYPH_CACHE_CAP 512
+
+struct cached_glyph {
+    uint32_t codepoint;
+    bool bold;
+    bool valid;
+    int width;
+    int rows;
+    int left;
+    int top;
+    int advance_x;
+    uint8_t *bitmap;
+};
+
+struct stb_renderer {
+    FT_Library ft;
+    FT_Face face_reg;
+    FT_Face face_bold;
+    int cur_px_size;
+    int ascender;
+    int descender;
+    struct cached_glyph cache[GLYPH_CACHE_CAP];
+};
+
+/* ---------- Premultiplied ARGB8888 Pixel Blending ---------- */
+
+static inline uint32_t pack_premul(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
+    uint32_t pr = ((uint32_t)r * a + 127u) / 255u;
+    uint32_t pg = ((uint32_t)g * a + 127u) / 255u;
+    uint32_t pb = ((uint32_t)b * a + 127u) / 255u;
+    return ((uint32_t)a << 24) | (pr << 16) | (pg << 8) | pb;
+}
+
+static inline void blend_pixel(uint32_t *dst, struct stb_color col, uint8_t cov) {
+    uint32_t sa = ((uint32_t)col.a * (uint32_t)cov + 127u) / 255u;
+    if (sa == 0) return;
+
+    uint32_t sr = ((uint32_t)col.r * sa + 127u) / 255u;
+    uint32_t sg = ((uint32_t)col.g * sa + 127u) / 255u;
+    uint32_t sb = ((uint32_t)col.b * sa + 127u) / 255u;
+
+    if (sa == 255u) {
+        *dst = (255u << 24) | (sr << 16) | (sg << 8) | sb;
+        return;
+    }
+
+    uint32_t d = *dst;
+    uint32_t da = (d >> 24) & 0xFFu;
+    uint32_t dr = (d >> 16) & 0xFFu;
+    uint32_t dg = (d >> 8)  & 0xFFu;
+    uint32_t db = d & 0xFFu;
+
+    uint32_t inv = 255u - sa;
+    uint32_t oa = sa + ((da * inv + 127u) / 255u);
+    uint32_t or_ = sr + ((dr * inv + 127u) / 255u);
+    uint32_t og = sg + ((dg * inv + 127u) / 255u);
+    uint32_t ob = sb + ((db * inv + 127u) / 255u);
+    if (oa > 255u) oa = 255u;
+    if (or_ > 255u) or_ = 255u;
+    if (og > 255u) og = 255u;
+    if (ob > 255u) ob = 255u;
+
+    *dst = (oa << 24) | (or_ << 16) | (og << 8) | ob;
+}
+
+static void fill_rect(uint32_t *px, int bw, int bh,
+                      int x, int y, int w, int h, struct stb_color col) {
+    int x0 = x < 0 ? 0 : x;
+    int y0 = y < 0 ? 0 : y;
+    int x1 = x + w > bw ? bw : x + w;
+    int y1 = y + h > bh ? bh : y + h;
+    for (int py = y0; py < y1; py++) {
+        uint32_t *row = px + py * bw;
+        for (int px_i = x0; px_i < x1; px_i++) {
+            blend_pixel(&row[px_i], col, 255);
+        }
+    }
+}
+
+static void fill_rounded_rect(uint32_t *px, int bw, int bh,
+                              double x, double y, double w, double h,
+                              double radius, struct stb_color col) {
+    if (w <= 0.0 || h <= 0.0 || col.a == 0) return;
+    double hw = w * 0.5;
+    double hh = h * 0.5;
+    double r = radius;
+    if (r > hw) r = hw;
+    if (r > hh) r = hh;
+    double cx = x + hw;
+    double cy = y + hh;
+
+    int x0 = (int)floor(x - 1.0);
+    int y0 = (int)floor(y - 1.0);
+    int x1 = (int)ceil(x + w + 1.0);
+    int y1 = (int)ceil(y + h + 1.0);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > bw) x1 = bw;
+    if (y1 > bh) y1 = bh;
+
+    for (int py = y0; py < y1; py++) {
+        double dy = fabs(((double)py + 0.5) - cy) - (hh - r);
+        uint32_t *row = px + py * bw;
+        for (int pxi = x0; pxi < x1; pxi++) {
+            double dx = fabs(((double)pxi + 0.5) - cx) - (hw - r);
+            double ox = dx > 0.0 ? dx : 0.0;
+            double oy = dy > 0.0 ? dy : 0.0;
+            double inside = (dx > dy ? dx : dy);
+            if (inside > 0.0) inside = 0.0;
+            double dist = sqrt(ox * ox + oy * oy) + inside - r;
+            if (dist >= 0.75) continue;
+            uint8_t cov;
+            if (dist <= -0.75) {
+                cov = 255;
+            } else {
+                double t = (0.75 - dist) / 1.5;
+                cov = (uint8_t)(t * 255.0 + 0.5);
+            }
+            blend_pixel(&row[pxi], col, cov);
+        }
+    }
+}
+
+static void fill_circle(uint32_t *px, int bw, int bh,
+                        double cx, double cy, double r, struct stb_color col) {
+    fill_rounded_rect(px, bw, bh, cx - r, cy - r, r * 2.0, r * 2.0, r, col);
+}
+
+/* ---------- FreeType Font Discovery & Glyph Cache ---------- */
+
+static const char *find_first_font(const char *override, const char *const *candidates) {
+    if (override && override[0] != '\0' && access(override, R_OK) == 0) {
+        return override;
+    }
+    for (int i = 0; candidates[i]; i++) {
+        if (access(candidates[i], R_OK) == 0) {
+            return candidates[i];
+        }
+    }
+    return NULL;
+}
+
+static void clear_glyph_cache(struct stb_renderer *r) {
+    for (int i = 0; i < GLYPH_CACHE_CAP; i++) {
+        free(r->cache[i].bitmap);
+        r->cache[i].bitmap = NULL;
+        r->cache[i].valid = false;
+    }
+}
+
+static void ensure_font_size(struct stb_renderer *r, int px_size) {
+    if (px_size < 8) px_size = 8;
+    if (px_size > 64) px_size = 64;
+    if (r->cur_px_size == px_size) return;
+
+    clear_glyph_cache(r);
+    r->cur_px_size = px_size;
+
+    if (r->face_reg) {
+        FT_Set_Pixel_Sizes(r->face_reg, 0, (FT_UInt)px_size);
+        r->ascender = (int)(r->face_reg->size->metrics.ascender >> 6);
+        r->descender = (int)(r->face_reg->size->metrics.descender >> 6);
+    }
+    if (r->face_bold) {
+        FT_Set_Pixel_Sizes(r->face_bold, 0, (FT_UInt)px_size);
+    }
+}
+
+struct stb_renderer *stb_renderer_create(const struct stb_config *cfg) {
+    struct stb_renderer *r = calloc(1, sizeof(*r));
+    if (!r) return NULL;
+
+    if (FT_Init_FreeType(&r->ft) != 0) {
+        fprintf(stderr, "[scrolltb] FT_Init_FreeType failed\n");
+        free(r);
+        return NULL;
+    }
+
+    static const char *const REG_FONTS[] = {
+        "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+        "/usr/share/fonts/TTF/Inter-Regular.ttf",
+        "/usr/share/fonts/inter/Inter-Regular.ttf",
+        "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        NULL
+    };
+    static const char *const BOLD_FONTS[] = {
+        "/usr/share/fonts/TTF/Inter-SemiBold.ttf",
+        "/usr/share/fonts/TTF/Inter-Bold.ttf",
+        "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+        NULL
+    };
+
+    const char *reg_path = find_first_font(cfg ? cfg->font_path : NULL, REG_FONTS);
+    const char *bold_path = find_first_font(cfg ? cfg->font_bold_path : NULL, BOLD_FONTS);
+
+    if (!reg_path || FT_New_Face(r->ft, reg_path, 0, &r->face_reg) != 0) {
+        fprintf(stderr, "[scrolltb] failed to load font '%s'\n", reg_path ? reg_path : "(none)");
+        FT_Done_FreeType(r->ft);
+        free(r);
+        return NULL;
+    }
+    if (bold_path && FT_New_Face(r->ft, bold_path, 0, &r->face_bold) != 0) {
+        r->face_bold = NULL;
+    }
+
+    fprintf(stderr, "[scrolltb] loaded fonts: reg=%s bold=%s\n",
+            reg_path, (r->face_bold && bold_path) ? bold_path : reg_path);
+    ensure_font_size(r, cfg ? cfg->font_size : 13);
+    return r;
+}
+
+void stb_renderer_destroy(struct stb_renderer *r) {
+    if (!r) return;
+    clear_glyph_cache(r);
+    if (r->face_bold) FT_Done_Face(r->face_bold);
+    if (r->face_reg) FT_Done_Face(r->face_reg);
+    if (r->ft) FT_Done_FreeType(r->ft);
+    free(r);
+}
+
+static uint32_t utf8_next(const char **sp) {
+    const unsigned char *s = (const unsigned char *)*sp;
+    if (*s == 0) return 0;
+    uint32_t cp;
+    if (s[0] < 0x80u) {
+        cp = s[0];
+        *sp += 1;
+    } else if ((s[0] & 0xE0u) == 0xC0u && (s[1] & 0xC0u) == 0x80u) {
+        cp = ((uint32_t)(s[0] & 0x1Fu) << 6) | (uint32_t)(s[1] & 0x3Fu);
+        *sp += 2;
+    } else if ((s[0] & 0xF0u) == 0xE0u && (s[1] & 0xC0u) == 0x80u && (s[2] & 0xC0u) == 0x80u) {
+        cp = ((uint32_t)(s[0] & 0x0Fu) << 12) | ((uint32_t)(s[1] & 0x3Fu) << 6) |
+             (uint32_t)(s[2] & 0x3Fu);
+        *sp += 3;
+    } else if ((s[0] & 0xF8u) == 0xF0u && (s[1] & 0xC0u) == 0x80u &&
+               (s[2] & 0xC0u) == 0x80u && (s[3] & 0xC0u) == 0x80u) {
+        cp = ((uint32_t)(s[0] & 0x07u) << 18) | ((uint32_t)(s[1] & 0x3Fu) << 12) |
+             ((uint32_t)(s[2] & 0x3Fu) << 6) | (uint32_t)(s[3] & 0x3Fu);
+        *sp += 4;
+    } else {
+        cp = '?';
+        *sp += 1;
+    }
+    return cp;
+}
+
+static const struct cached_glyph *get_glyph(struct stb_renderer *r, uint32_t cp, bool bold) {
+    uint32_t slot = ((cp * 2654435761u) ^ (bold ? 0x9E3779B9u : 0u)) % GLYPH_CACHE_CAP;
+    struct cached_glyph *g = &r->cache[slot];
+    if (g->valid && g->codepoint == cp && g->bold == bold) {
+        return g;
+    }
+
+    FT_Face face = (bold && r->face_bold) ? r->face_bold : r->face_reg;
+    if (!face) return NULL;
+
+    if (FT_Load_Char(face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) != 0) {
+        return NULL;
+    }
+
+    FT_GlyphSlot gs = face->glyph;
+    int gw = (int)gs->bitmap.width;
+    int gh = (int)gs->bitmap.rows;
+
+    free(g->bitmap);
+    g->bitmap = NULL;
+    if (gw > 0 && gh > 0) {
+        g->bitmap = malloc((size_t)gw * (size_t)gh);
+        if (!g->bitmap) {
+            g->valid = false;
+            return NULL;
+        }
+        for (int row = 0; row < gh; row++) {
+            memcpy(g->bitmap + (size_t)row * (size_t)gw,
+                   gs->bitmap.buffer + (size_t)row * (size_t)abs(gs->bitmap.pitch),
+                   (size_t)gw);
+        }
+    }
+
+    g->codepoint = cp;
+    g->bold = bold;
+    g->valid = true;
+    g->width = gw;
+    g->rows = gh;
+    g->left = gs->bitmap_left;
+    g->top = gs->bitmap_top;
+    g->advance_x = (int)(gs->advance.x >> 6);
+    return g;
+}
+
+static int measure_text(struct stb_renderer *r, const char *str, bool bold) {
+    if (!str || !*str) return 0;
+    int w = 0;
+    const char *p = str;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        const struct cached_glyph *g = get_glyph(r, cp, bold);
+        if (g) w += g->advance_x;
+    }
+    return w;
+}
+
+static int draw_text(struct stb_renderer *r, uint32_t *px, int bw, int bh,
+                     int x, int baseline_y, const char *str, bool bold,
+                     struct stb_color col, int max_x) {
+    if (!str || !*str) return x;
+    int pen_x = x;
+    const char *p = str;
+    while (*p) {
+        uint32_t cp = utf8_next(&p);
+        const struct cached_glyph *g = get_glyph(r, cp, bold);
+        if (!g) continue;
+        if (max_x > 0 && pen_x + g->advance_x > max_x) break;
+
+        if (g->bitmap) {
+            int gx0 = pen_x + g->left;
+            int gy0 = baseline_y - g->top;
+            for (int row = 0; row < g->rows; row++) {
+                int py = gy0 + row;
+                if (py < 0 || py >= bh) continue;
+                uint32_t *drow = px + py * bw;
+                const uint8_t *srow = g->bitmap + (size_t)row * (size_t)g->width;
+                for (int col_i = 0; col_i < g->width; col_i++) {
+                    int pxi = gx0 + col_i;
+                    if (pxi < 0 || pxi >= bw) continue;
+                    uint8_t cov = srow[col_i];
+                    if (cov > 0) blend_pixel(&drow[pxi], col, cov);
+                }
+            }
+        }
+        pen_x += g->advance_x;
+    }
+    return pen_x;
+}
+
+/* ---------- Helper Formatters & Micro Icons ---------- */
+
+static void format_app_name(const char *app_id, char *out, size_t cap) {
+    if (!app_id || app_id[0] == '\0') {
+        snprintf(out, cap, "ScrollWM");
+        return;
+    }
+    /* Strip reverse-DNS prefix like "org.mozilla.firefox" -> "Firefox" */
+    const char *last_dot = strrchr(app_id, '.');
+    const char *base = (last_dot && last_dot[1] != '\0') ? (last_dot + 1) : app_id;
+    snprintf(out, cap, "%s", base);
+    if (out[0] != '\0') {
+        out[0] = (char)toupper((unsigned char)out[0]);
+    }
+}
+
+static void truncate_text_to_width(struct stb_renderer *r, const char *src, bool bold,
+                                   int max_w, char *out, size_t cap) {
+    if (!src || max_w <= 16) {
+        out[0] = '\0';
+        return;
+    }
+    if (measure_text(r, src, bold) <= max_w) {
+        snprintf(out, cap, "%s", src);
+        return;
+    }
+    int ell_w = measure_text(r, "...", bold);
+    int target = max_w - ell_w;
+    if (target <= 0) {
+        out[0] = '\0';
+        return;
+    }
+    size_t pos = 0;
+    int w = 0;
+    const char *p = src;
+    while (*p && pos + 5 < cap) {
+        const char *prev = p;
+        uint32_t cp = utf8_next(&p);
+        const struct cached_glyph *g = get_glyph(r, cp, bold);
+        int adv = g ? g->advance_x : 0;
+        if (w + adv > target) break;
+        size_t bytes = (size_t)(p - prev);
+        if (pos + bytes + 4 >= cap) break;
+        memcpy(out + pos, prev, bytes);
+        pos += bytes;
+        w += adv;
+    }
+    memcpy(out + pos, "...", 4);
+}
+
+static void add_hitbox(struct stb_hitbox *hits, int *cnt, double scale,
+                       enum stb_hit_kind kind, int idx, int px0, int px1) {
+    if (!hits || !cnt || *cnt >= STB_MAX_HITBOXES) return;
+    hits[*cnt] = (struct stb_hitbox){
+        .kind = kind,
+        .index = idx,
+        .x0 = (int)llround((double)px0 / scale),
+        .x1 = (int)llround((double)px1 / scale),
+    };
+    (*cnt)++;
+}
+
+static void draw_brand_glyph(uint32_t *px, int bw, int bh,
+                             double x, double cy, double sc, struct stb_color col) {
+    /* Minimalist geometric macOS-calm twin-column scroll mark */
+    double h = 11.0 * sc;
+    double y = cy - h * 0.5;
+    fill_rounded_rect(px, bw, bh, x, y, 5.0 * sc, h, 2.0 * sc, col);
+    struct stb_color dim = col;
+    dim.a = (uint8_t)((unsigned)col.a * 65u / 100u);
+    fill_rounded_rect(px, bw, bh, x + 7.0 * sc, y + 1.5 * sc, 5.0 * sc, h - 3.0 * sc, 2.0 * sc, dim);
+}
+
+static void draw_battery_icon(uint32_t *px, int bw, int bh,
+                              double x, double cy, double sc,
+                              int pct, bool charging, struct stb_color fg, struct stb_color acc) {
+    double w = 18.0 * sc;
+    double h = 9.5 * sc;
+    double y = cy - h * 0.5;
+    struct stb_color outline = fg;
+    outline.a = 160;
+    fill_rounded_rect(px, bw, bh, x, y, w, h, 2.2 * sc, outline);
+    /* Hollow interior */
+    struct stb_color cut = { 18, 21, 28, 255 };
+    fill_rounded_rect(px, bw, bh, x + 1.4 * sc, y + 1.4 * sc, w - 2.8 * sc, h - 2.8 * sc, 1.2 * sc, cut);
+    /* Battery terminal nub */
+    fill_rounded_rect(px, bw, bh, x + w + 0.8 * sc, cy - 2.0 * sc, 1.8 * sc, 4.0 * sc, 0.8 * sc, outline);
+    /* Charge fill */
+    int clamped = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
+    double fill_w = (w - 4.4 * sc) * ((double)clamped / 100.0);
+    if (fill_w > 1.0) {
+        struct stb_color fill_c = fg;
+        if (charging) fill_c = (struct stb_color){ 90, 224, 140, 255 };
+        else if (clamped <= 15) fill_c = (struct stb_color){ 255, 95, 90, 255 };
+        else (void)acc;
+        fill_rounded_rect(px, bw, bh, x + 2.2 * sc, y + 2.2 * sc, fill_w, h - 4.4 * sc, 1.0 * sc, fill_c);
+    }
+}
+
+/* ---------- Main Bar Composition ---------- */
+
+void stb_renderer_draw(struct stb_renderer *r,
+                       uint32_t *pixels, int phys_w, int phys_h, double scale,
+                       const struct stb_config *cfg,
+                       const struct stb_wm_state *wm,
+                       const struct stb_sysinfo *sys,
+                       bool show_seconds,
+                       int hover_idx,
+                       struct stb_hitbox *out_hits, int *out_hit_count) {
+    if (!r || !pixels || phys_w <= 0 || phys_h <= 0 || !cfg) return;
+    if (scale <= 0.0) scale = 1.0;
+    if (out_hit_count) *out_hit_count = 0;
+
+    int px_font = (int)llround((double)cfg->font_size * scale);
+    ensure_font_size(r, px_font);
+
+    /* 1. Translucent dark macOS menu bar surface + crisp 1px bottom hairline */
+    uint32_t bg_u32 = pack_premul(cfg->bg_color.r, cfg->bg_color.g, cfg->bg_color.b, cfg->bg_color.a);
+    size_t total = (size_t)phys_w * (size_t)phys_h;
+    for (size_t i = 0; i < total; i++) {
+        pixels[i] = bg_u32;
+    }
+    fill_rect(pixels, phys_w, phys_h, 0, phys_h - 1, phys_w, 1, cfg->border_color);
+
+    int baseline = (phys_h + r->ascender + r->descender) / 2;
+    double cy = (double)phys_h * 0.5;
+    double pill_pad_y = 3.0 * scale;
+    double pill_h = (double)phys_h - 2.0 * pill_pad_y;
+    double pill_r = 5.0 * scale;
+    int pad_edge = (int)llround(10.0 * scale);
+    int gap = (int)llround(10.0 * scale);
+
+    /* 2. CENTER ZONE: Calm macOS Date & Clock */
+    char clock_buf[64] = { 0 };
+    time_t now = time(NULL);
+    struct tm tm_now;
+    localtime_r(&now, &tm_now);
+    if (show_seconds) {
+        strftime(clock_buf, sizeof(clock_buf), "%a %b %e  %H:%M:%S", &tm_now);
+    } else if (cfg->clock_format[0] != '\0') {
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
+        strftime(clock_buf, sizeof(clock_buf), cfg->clock_format, &tm_now);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+    } else {
+        strftime(clock_buf, sizeof(clock_buf), "%a %b %e  %H:%M", &tm_now);
+    }
+
+    int clock_tw = measure_text(r, clock_buf, true);
+    int clock_pad = (int)llround(10.0 * scale);
+    int clock_x0 = (phys_w - clock_tw) / 2 - clock_pad;
+    int clock_x1 = (phys_w + clock_tw) / 2 + clock_pad;
+    int clock_hit_idx = out_hit_count ? *out_hit_count : -1;
+    if (hover_idx >= 0 && hover_idx == clock_hit_idx) {
+        fill_rounded_rect(pixels, phys_w, phys_h,
+                          clock_x0, pill_pad_y, clock_x1 - clock_x0, pill_h,
+                          pill_r, cfg->hover_color);
+    }
+    draw_text(r, pixels, phys_w, phys_h, (phys_w - clock_tw) / 2, baseline,
+              clock_buf, true, cfg->fg_color, phys_w);
+    add_hitbox(out_hits, out_hit_count, scale, STB_HIT_CLOCK, 0, clock_x0, clock_x1);
+
+    /* 3. LEFT ZONE: Brand glyph + macOS Active App Name + Workspace Pills + Window Title */
+    int lx = pad_edge;
+
+    /* 3a. Brand mark (click = Scale Overview, right-click = Hotkeys) */
+    int brand_w = (int)llround(26.0 * scale);
+    int brand_hit = out_hit_count ? *out_hit_count : -1;
+    if ((hover_idx >= 0 && hover_idx == brand_hit) || (wm && wm->overview)) {
+        struct stb_color hc = (wm && wm->overview) ? cfg->accent_color : cfg->hover_color;
+        if (wm && wm->overview) hc.a = 48;
+        fill_rounded_rect(pixels, phys_w, phys_h, lx, pill_pad_y, brand_w, pill_h, pill_r, hc);
+    }
+    draw_brand_glyph(pixels, phys_w, phys_h, lx + 7.0 * scale, cy, scale,
+                     (wm && wm->overview) ? cfg->accent_color : cfg->fg_color);
+    add_hitbox(out_hits, out_hit_count, scale, STB_HIT_BRAND, 0, lx, lx + brand_w);
+    lx += brand_w + (int)llround(6.0 * scale);
+
+    /* 3b. Active App Name (bold, macOS style) */
+    char app_name[96];
+    format_app_name((wm && wm->has_focused) ? wm->focused_app : NULL, app_name, sizeof(app_name));
+    int app_tw = measure_text(r, app_name, true);
+    int app_pad = (int)llround(8.0 * scale);
+    int title_hit = out_hit_count ? *out_hit_count : -1;
+    if (lx + app_tw + app_pad * 2 < clock_x0 - gap) {
+        if (hover_idx >= 0 && hover_idx == title_hit) {
+            fill_rounded_rect(pixels, phys_w, phys_h,
+                              lx, pill_pad_y, app_tw + app_pad * 2, pill_h,
+                              pill_r, cfg->hover_color);
+        }
+        draw_text(r, pixels, phys_w, phys_h, lx + app_pad, baseline,
+                  app_name, true, cfg->fg_color, clock_x0 - gap);
+        add_hitbox(out_hits, out_hit_count, scale, STB_HIT_TITLE, 0, lx, lx + app_tw + app_pad * 2);
+        lx += app_tw + app_pad * 2 + (int)llround(6.0 * scale);
+    }
+
+    /* 3c. Compact clickable Workspace + Strip Column Pills (when connected to scrollwm) */
+    if (wm && wm->connected && cfg->show_workspaces && wm->ws_len > 0) {
+        int ws_limit = wm->ws_len > 8 ? 8 : wm->ws_len;
+        for (int i = 0; i < ws_limit; i++) {
+            const struct stb_workspace_info *wsi = &wm->workspaces[i];
+            /* Skip trailing empty inactive workspace if there's only 1 occupied */
+            if (!wsi->active && wsi->columns == 0 && i == ws_limit - 1 && ws_limit > 1) {
+                continue;
+            }
+            char num[12];
+            snprintf(num, sizeof(num), "%d", wsi->index + 1);
+            int nw = measure_text(r, num, wsi->active);
+            int cols_shown = wsi->columns > 5 ? 5 : wsi->columns;
+            int dots_w = (wsi->active && cols_shown > 0)
+                ? (int)llround((double)cols_shown * 6.0 * scale + 4.0 * scale)
+                : 0;
+            int pw = nw + dots_w + (int)llround(14.0 * scale);
+            if (lx + pw >= clock_x0 - gap) break;
+
+            int ws_hit = out_hit_count ? *out_hit_count : -1;
+            if (wsi->active) {
+                struct stb_color pill_c = { 255, 255, 255, 26 };
+                fill_rounded_rect(pixels, phys_w, phys_h, lx, pill_pad_y, pw, pill_h, pill_r, pill_c);
+            } else if (hover_idx >= 0 && hover_idx == ws_hit) {
+                fill_rounded_rect(pixels, phys_w, phys_h, lx, pill_pad_y, pw, pill_h, pill_r, cfg->hover_color);
+            }
+
+            int tx = lx + (int)llround(7.0 * scale);
+            draw_text(r, pixels, phys_w, phys_h, tx, baseline, num, wsi->active,
+                      wsi->active ? cfg->fg_color : cfg->muted_color, lx + pw);
+
+            /* Tiny column dots inside active workspace pill (niri strip preview) */
+            if (wsi->active && cols_shown > 0) {
+                double dx = (double)(tx + nw) + 7.0 * scale;
+                for (int c = 0; c < cols_shown; c++) {
+                    bool is_foc = (c == wsi->focused_column);
+                    struct stb_color dc = is_foc ? cfg->accent_color : cfg->muted_color;
+                    if (!is_foc) dc.a = 150;
+                    fill_circle(pixels, phys_w, phys_h, dx, cy, (is_foc ? 2.2 : 1.6) * scale, dc);
+                    dx += 6.0 * scale;
+                }
+            }
+
+            add_hitbox(out_hits, out_hit_count, scale, STB_HIT_WORKSPACE, wsi->index, lx, lx + pw);
+            lx += pw + (int)llround(4.0 * scale);
+        }
+        lx += (int)llround(6.0 * scale);
+    }
+
+    /* 3d. Subtle Window Title (truncated gracefully before center clock) */
+    if (cfg->show_title && wm && wm->has_focused && wm->focused_title[0] != '\0') {
+        int avail = clock_x0 - gap - lx;
+        if (avail > (int)llround(60.0 * scale)) {
+            char trunc[192];
+            truncate_text_to_width(r, wm->focused_title, false, avail, trunc, sizeof(trunc));
+            if (trunc[0] != '\0') {
+                draw_text(r, pixels, phys_w, phys_h, lx, baseline, trunc, false,
+                          cfg->muted_color, clock_x0 - gap);
+            }
+        }
+    }
+
+    /* 4. RIGHT ZONE: macOS Menu Bar Status Gadgets (laid out right-to-left) */
+    int rx = phys_w - pad_edge;
+    int min_rx = clock_x1 + gap;
+
+    /* 4a. Battery (laptops only) */
+    if (cfg->show_battery && sys && sys->has_battery) {
+        char bstr[16];
+        snprintf(bstr, sizeof(bstr), "%d%%", sys->bat_pct);
+        int bw_txt = measure_text(r, bstr, false);
+        int icon_w = (int)llround(24.0 * scale);
+        int total_w = icon_w + bw_txt;
+        if (rx - total_w > min_rx) {
+            rx -= total_w;
+            draw_battery_icon(pixels, phys_w, phys_h, (double)rx, cy, scale,
+                              sys->bat_pct, sys->bat_charging, cfg->fg_color, cfg->accent_color);
+            draw_text(r, pixels, phys_w, phys_h, rx + icon_w, baseline, bstr, false,
+                      cfg->fg_color, phys_w);
+            rx -= gap;
+        }
+    }
+
+    /* 4b. Audio Volume (interactive: scroll adjusts +/-5%, click mutes) */
+    if (cfg->show_volume && sys && sys->has_volume) {
+        char vstr[24];
+        if (sys->vol_muted) snprintf(vstr, sizeof(vstr), "Mute");
+        else snprintf(vstr, sizeof(vstr), "Vol %d%%", sys->vol_pct);
+        int vtw = measure_text(r, vstr, false);
+        int vpad = (int)llround(7.0 * scale);
+        int vw = vtw + vpad * 2;
+        if (rx - vw > min_rx) {
+            rx -= vw;
+            int vol_hit = out_hit_count ? *out_hit_count : -1;
+            if (hover_idx >= 0 && hover_idx == vol_hit) {
+                fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y, vw, pill_h,
+                                  pill_r, cfg->hover_color);
+            }
+            draw_text(r, pixels, phys_w, phys_h, rx + vpad, baseline, vstr, false,
+                      sys->vol_muted ? cfg->muted_color : cfg->fg_color, phys_w);
+            add_hitbox(out_hits, out_hit_count, scale, STB_HIT_VOLUME, 0, rx, rx + vw);
+            rx -= (int)llround(6.0 * scale);
+        }
+    }
+
+    /* 4c. Network status dot + short label */
+    if (cfg->show_net && sys) {
+        const char *nstr = !sys->net_up ? "Offline" : (sys->net_wifi ? "Wi-Fi" : "Eth");
+        int ntw = measure_text(r, nstr, false);
+        int dot_w = (int)llround(10.0 * scale);
+        int total_w = dot_w + ntw;
+        if (rx - total_w > min_rx) {
+            rx -= total_w;
+            struct stb_color dc = sys->net_up
+                ? (struct stb_color){ 90, 224, 140, 230 }
+                : (struct stb_color){ 160, 165, 180, 140 };
+            fill_circle(pixels, phys_w, phys_h, (double)rx + 3.0 * scale, cy, 2.8 * scale, dc);
+            draw_text(r, pixels, phys_w, phys_h, rx + dot_w, baseline, nstr, false,
+                      sys->net_up ? cfg->fg_color : cfg->muted_color, phys_w);
+            rx -= gap;
+        }
+    }
+
+    /* 4d. RAM usage */
+    if (cfg->show_ram && sys && sys->ram_total_gb > 0.1) {
+        char rstr[32];
+        snprintf(rstr, sizeof(rstr), "RAM %.1fG", sys->ram_used_gb);
+        int rtw = measure_text(r, rstr, false);
+        if (rx - rtw > min_rx) {
+            rx -= rtw;
+            draw_text(r, pixels, phys_w, phys_h, rx, baseline, rstr, false,
+                      cfg->muted_color, phys_w);
+            rx -= gap;
+        }
+    }
+
+    /* 4e. CPU usage */
+    if (cfg->show_cpu && sys) {
+        char cstr[24];
+        snprintf(cstr, sizeof(cstr), "CPU %d%%", sys->cpu_pct);
+        int ctw = measure_text(r, cstr, false);
+        if (rx - ctw > min_rx) {
+            rx -= ctw;
+            struct stb_color cc = (sys->cpu_pct >= 80) ? cfg->accent_color : cfg->muted_color;
+            draw_text(r, pixels, phys_w, phys_h, rx, baseline, cstr, false, cc, phys_w);
+            rx -= gap;
+        }
+    }
+
+    /* 4f. Optional subtle mode badge (PiP / Float / Max) */
+    if (wm && wm->has_focused && (wm->focused_sticky || wm->focused_floating)) {
+        const char *tag = wm->focused_sticky ? "PiP" : "Float";
+        int ttw = measure_text(r, tag, true);
+        int tpad = (int)llround(7.0 * scale);
+        int tw = ttw + tpad * 2;
+        if (rx - tw > min_rx) {
+            rx -= tw;
+            struct stb_color bc = wm->focused_sticky
+                ? (struct stb_color){ 255, 194, 90, 44 }
+                : (struct stb_color){ 127, 200, 255, 40 };
+            struct stb_color fc = wm->focused_sticky
+                ? (struct stb_color){ 255, 204, 110, 255 }
+                : cfg->accent_color;
+            fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y + 1.0 * scale,
+                              tw, pill_h - 2.0 * scale, 4.0 * scale, bc);
+            draw_text(r, pixels, phys_w, phys_h, rx + tpad, baseline, tag, true, fc, phys_w);
+        }
+    }
+}

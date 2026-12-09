@@ -1,0 +1,159 @@
+#ifndef SCROLLTB_H
+#define SCROLLTB_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define STB_MAX_WORKSPACES 16
+#define STB_MAX_HITBOXES   32
+
+/* ---------- Color (0xAARRGGBB / Premultiplied helpers in render.c) ---------- */
+
+struct stb_color {
+    uint8_t r, g, b, a;
+};
+
+/* ---------- Configuration ---------- */
+
+struct stb_config {
+    int height;           /* Logical bar height in px (default 30) */
+    int font_size;        /* Logical font size in pt/px (default 13) */
+    char *font_path;      /* NULL = auto-discover system sans font */
+    char *font_bold_path; /* NULL = auto-discover bold variant */
+
+    struct stb_color bg_color;
+    struct stb_color border_color;
+    struct stb_color fg_color;
+    struct stb_color muted_color;
+    struct stb_color accent_color;
+    struct stb_color hover_color;
+
+    char clock_format[64];
+    bool clock_seconds;
+    bool show_title;
+    bool show_workspaces;
+    bool show_cpu;
+    bool show_ram;
+    bool show_net;
+    bool show_volume;
+    bool show_battery;
+
+    char *path;
+};
+
+void stb_config_init_defaults(struct stb_config *cfg);
+void stb_config_free(struct stb_config *cfg);
+bool stb_config_load_file(struct stb_config *cfg, const char *path);
+bool stb_config_load_auto(struct stb_config *cfg, const char *override_path);
+
+/* ---------- Live scrollwm IPC State ---------- */
+
+struct stb_workspace_info {
+    int index;
+    bool active;
+    int columns;
+    int focused_column;
+};
+
+struct stb_wm_state {
+    bool connected;
+    bool overview;
+    bool fullscreen;
+    int workspace_index;
+    int workspace_count;
+
+    bool has_focused;
+    char focused_app[96];
+    char focused_title[192];
+    bool focused_floating;
+    bool focused_sticky;
+    bool focused_maximized;
+    int focused_column;
+
+    struct stb_workspace_info workspaces[STB_MAX_WORKSPACES];
+    int ws_len;
+};
+
+struct stb_ipc {
+    int fd;
+    char sock_path[256];
+    char in_buf[8192];
+    size_t in_len;
+    struct stb_wm_state state;
+};
+
+void stb_ipc_init(struct stb_ipc *ipc);
+bool stb_ipc_connect(struct stb_ipc *ipc, const char *override_sock);
+void stb_ipc_disconnect(struct stb_ipc *ipc);
+bool stb_ipc_poll_read(struct stb_ipc *ipc);
+bool stb_ipc_send_action(struct stb_ipc *ipc, const char *action_cmd);
+bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out);
+
+/* ---------- Lightweight Native Linux System Probes ---------- */
+
+struct stb_sysinfo {
+    /* CPU delta state */
+    uint64_t prev_idle;
+    uint64_t prev_total;
+    int cpu_pct; /* 0..100 */
+
+    /* Memory */
+    double ram_used_gb;
+    double ram_total_gb;
+    int ram_pct;
+
+    /* Network */
+    bool net_up;
+    bool net_wifi;
+    char net_iface[32];
+
+    /* Battery */
+    bool has_battery;
+    int bat_pct;
+    bool bat_charging;
+
+    /* Volume (optional wpctl, queried on startup & user interaction only) */
+    bool has_volume;
+    int vol_pct;
+    bool vol_muted;
+};
+
+void stb_sysinfo_init(struct stb_sysinfo *si);
+void stb_sysinfo_update(struct stb_sysinfo *si, bool probe_volume);
+void stb_sysinfo_adjust_volume(struct stb_sysinfo *si, int delta_pct);
+void stb_sysinfo_toggle_mute(struct stb_sysinfo *si);
+
+/* ---------- Interactive Bar Hitboxes ---------- */
+
+enum stb_hit_kind {
+    STB_HIT_NONE = 0,
+    STB_HIT_BRAND,
+    STB_HIT_TITLE,
+    STB_HIT_WORKSPACE,
+    STB_HIT_CLOCK,
+    STB_HIT_VOLUME,
+};
+
+struct stb_hitbox {
+    enum stb_hit_kind kind;
+    int index;       /* Workspace index for STB_HIT_WORKSPACE */
+    int x0, x1;      /* Logical horizontal span [x0, x1) */
+};
+
+/* ---------- Renderer (FreeType + Premultiplied BGRA8888 SHM) ---------- */
+
+struct stb_renderer;
+
+struct stb_renderer *stb_renderer_create(const struct stb_config *cfg);
+void stb_renderer_destroy(struct stb_renderer *r);
+void stb_renderer_draw(struct stb_renderer *r,
+                       uint32_t *pixels, int phys_w, int phys_h, double scale,
+                       const struct stb_config *cfg,
+                       const struct stb_wm_state *wm,
+                       const struct stb_sysinfo *sys,
+                       bool show_seconds,
+                       int hover_idx,
+                       struct stb_hitbox *out_hits, int *out_hit_count);
+
+#endif /* SCROLLTB_H */
