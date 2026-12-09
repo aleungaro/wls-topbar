@@ -1,13 +1,47 @@
 # scrolltb
 
-A minimal, macOS-inspired Wayland top bar written in **C11** as the sister project to [scrollwm](../scrollwm) — built for crisp typography on 4K/ultrawide displays with near-zero resource overhead.
+A minimal, macOS-inspired Wayland top bar written in **C11** — designed as the sister project to [scrollwm](../scrollwm) and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
 
-## Highlights (v0.1)
+## Key Features
 
-- **2 runtime libraries only** — `libwayland-client` and `libfreetype` (+ libc/libm). Zero GTK, Cairo, Pango, Fontconfig, GLib, or DBus.
-- **macOS Top Bar aesthetic** — calm 30 px translucent dark menu bar with 1 px hairline border, analytical anti-aliased hover capsules, crisp FreeType glyph caching at native fractional HiDPI scale (`wp_fractional_scale_v1` + `wp_viewporter`), bold active app name + ellipsized title on the left, centered date/clock, and clean status readouts on the right.
-- **Native `scrollwm` IPC integration** — connects to `$SCROLLWM_SOCKET` (`subscribe` NDJSON stream, 0% idle polling) for live active app/title, clickable workspace pills with horizontal strip column dots, and Scale Overview / Hotkeys triggers. Also works standalone on any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
-- **Event-driven native Linux probes** — reads CPU, RAM, network, and battery directly from `/proc` and `/sys` with zero background shell forks; interactive scroll-wheel & click controls on volume (`wpctl`), workspaces, and clock.
+- **2 runtime libraries only** — `libwayland-client` and `libfreetype` (+ `libc`/`libm`). Zero GTK, Cairo, Pango, Fontconfig, GLib, or DBus (~217 KB binary, <5 MB RSS).
+- **macOS Top Bar Aesthetic** — calm 30 px dark translucent strip with a 1 px hairline border, analytical anti-aliased hover capsules, and FreeType glyph caching at native fractional HiDPI scale (`wp_fractional_scale_v1` + `wp_viewporter`).
+- **Live `scrollwm` IPC Integration** — subscribes to `$SCROLLWM_SOCKET` (event-driven NDJSON stream, 0% idle polling) for the bold active app name, ellipsized window title, clickable workspace pills with strip column dots, and PiP/Float badges.
+- **Event-Driven Native Linux Probes** — reads CPU, RAM, network, and battery directly from `/proc` and `/sys` with zero background shell forks; interactive volume control via `wpctl` on startup and user interaction only.
+
+## Dependencies
+
+**Build tools:** `gcc`, `make`, `pkgconf`, `wayland-scanner`  
+**Runtime libraries:** `wayland`, `freetype2` (plus optional `wireplumber` / `wpctl` for volume controls)
+
+Arch Linux:
+```bash
+sudo pacman -S gcc make pkgconf wayland freetype2
+```
+
+## Build & Test
+
+```bash
+make test     # Build and run config, IPC JSON, and sysinfo unit tests
+make          # Build ./build/scrolltb
+make clean    # Remove build artifacts
+```
+
+## How to Run
+
+### 1. Automatically with `scrollwm` (Recommended)
+`scrollwm`'s configs already launch `scrolltb` at startup:
+```ini
+exec = /home/ungaro/Projects/scrolltb/build/scrolltb
+```
+Because `scrollwm` exports `$WAYLAND_DISPLAY` and `$SCROLLWM_SOCKET`, `scrolltb` connects automatically and reserves the top strut.
+
+### 2. Standalone (e.g. inside `niri` or manually)
+```bash
+./build/scrolltb                     # Uses ~/.config/scrolltb/config.conf (auto-created on first run)
+./build/scrolltb -c ./config.conf    # Explicit config file
+./build/scrolltb -s /path/to.sock    # Explicit scrollwm IPC socket
+```
 
 ## Interactions
 
@@ -15,18 +49,16 @@ A minimal, macOS-inspired Wayland top bar written in **C11** as the sister proje
 |---|---|
 | Brand mark (top-left) | Left-click: toggle Scale Overview · Right-click: show hotkey overlay |
 | Active App Name | Left-click: center column · Middle-click: close focused window |
-| Workspace Pills | Left-click: jump to workspace · Scroll: switch workspace up/down |
+| Workspace Pills | Left-click: focus workspace · Scroll: switch workspace up / down |
 | Bar Background | Scroll: focus left / right column |
 | Center Clock | Left-click: toggle seconds display |
-| Volume | Scroll: ±5% volume · Left/Middle-click: toggle mute |
+| Volume | Scroll: ±5% volume · Left / Middle-click: toggle mute |
 
-## Build & Run
+## Configuration
 
-```bash
-make test
-make
-./build/scrolltb                     # Auto-connects to $SCROLLWM_SOCKET & ~/.config/scrolltb/config.conf
-./build/scrolltb -c ./config.conf    # Explicit config file
-```
+Lookup order:
+1. `-c <path>` / `--config <path>`
+2. `$SCROLLTB_CONFIG`
+3. `$XDG_CONFIG_HOME/scrolltb/config.conf` (defaults to `~/.config/scrolltb/config.conf`, auto-created on first run)
 
-To auto-launch with `scrollwm`, run `./build/scrolltb` inside a `scrollwm` session (or add a keybind/startup command).
+See [`config.conf`](config.conf) for all options (`height`, `font`, `font_bold`, `font_size`, colors, `clock_format`, and gadget toggles).
