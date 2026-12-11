@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 #define STB_MAX_WORKSPACES 16
 #define STB_MAX_HITBOXES   32
@@ -80,6 +81,7 @@ struct stb_ipc {
     char sock_path[256];
     char in_buf[8192];
     size_t in_len;
+    bool discard_line;
     struct stb_wm_state state;
 };
 
@@ -91,6 +93,12 @@ bool stb_ipc_send_action(struct stb_ipc *ipc, const char *action_cmd);
 bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out);
 
 /* ---------- Lightweight Native Linux System Probes ---------- */
+
+enum stb_vol_op {
+    STB_VOL_IDLE = 0,
+    STB_VOL_GET,
+    STB_VOL_SET,
+};
 
 struct stb_sysinfo {
     /* CPU delta state */
@@ -113,14 +121,28 @@ struct stb_sysinfo {
     int bat_pct;
     bool bat_charging;
 
-    /* Volume (optional wpctl, queried on startup & user interaction only) */
+    /* Volume (async wpctl via posix_spawnp + non-blocking pipe) */
     bool has_volume;
     int vol_pct;
     bool vol_muted;
+
+    int vol_fd;
+    pid_t vol_pid;
+    enum stb_vol_op vol_op;
+    uint64_t vol_deadline_ms;
+    char vol_buf[128];
+    size_t vol_buf_len;
+    bool vol_refresh_pending;
+    int vol_pending_delta;
+    bool vol_pending_mute;
 };
 
 void stb_sysinfo_init(struct stb_sysinfo *si);
+void stb_sysinfo_destroy(struct stb_sysinfo *si);
 void stb_sysinfo_update(struct stb_sysinfo *si, bool probe_volume);
+void stb_sysinfo_probe_volume_async(struct stb_sysinfo *si);
+int stb_sysinfo_vol_fd(const struct stb_sysinfo *si);
+bool stb_sysinfo_poll_volume(struct stb_sysinfo *si);
 void stb_sysinfo_adjust_volume(struct stb_sysinfo *si, int delta_pct);
 void stb_sysinfo_toggle_mute(struct stb_sysinfo *si);
 
@@ -147,6 +169,7 @@ struct stb_renderer;
 
 struct stb_renderer *stb_renderer_create(const struct stb_config *cfg);
 void stb_renderer_destroy(struct stb_renderer *r);
+void stb_format_clock(const struct stb_config *cfg, bool show_seconds, char *buf, size_t cap);
 void stb_renderer_draw(struct stb_renderer *r,
                        uint32_t *pixels, int phys_w, int phys_h, double scale,
                        const struct stb_config *cfg,

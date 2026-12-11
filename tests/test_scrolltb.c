@@ -39,6 +39,7 @@ static void test_ipc_json_parser(void) {
         "{\"index\":1,\"active\":true,\"columns\":3,\"focused_column\":2}]}\n";
 
     struct stb_wm_state st;
+    memset(&st, 0, sizeof(st));
     assert(stb_ipc_parse_state_json(sample, &st));
     assert(st.connected && st.overview && !st.fullscreen);
     assert(st.workspace_index == 1 && st.workspace_count == 3);
@@ -51,8 +52,26 @@ static void test_ipc_json_parser(void) {
     assert(st.workspaces[1].index == 1 && st.workspaces[1].active &&
            st.workspaces[1].columns == 3 && st.workspaces[1].focused_column == 2);
 
-    /* Non-state messages are ignored safely */
+    /* Identical state returns false (TB5) */
+    assert(!stb_ipc_parse_state_json(sample, &st));
+
+    /* Non-state and malformed/truncated messages are ignored without wiping state (TB7) */
     assert(!stb_ipc_parse_state_json("{\"ok\":true}", &st));
+    assert(!stb_ipc_parse_state_json("garbage{\"type\":\"state\"}", &st));
+    assert(!stb_ipc_parse_state_json("{\"type\":\"state\",\"workspace_index\":0", &st));
+    assert(st.has_focused && st.ws_len == 2);
+
+    /* Extreme ints are clamped cleanly (TB8) */
+    const char *extreme =
+        "{\"type\":\"state\",\"workspace_index\":2147483647,\"workspace_count\":-999999,"
+        "\"workspaces\":[{\"index\":2147483647,\"active\":true,\"columns\":999999,\"focused_column\":-50}]}";
+    assert(stb_ipc_parse_state_json(extreme, &st));
+    assert(st.workspace_index == 65535);
+    assert(st.workspace_count == -1);
+    assert(st.ws_len == 1);
+    assert(st.workspaces[0].index == 65535);
+    assert(st.workspaces[0].columns == 65535);
+    assert(st.workspaces[0].focused_column == -1);
     printf("[PASS] scrolltb NDJSON IPC state parser & unescaping\n");
 }
 

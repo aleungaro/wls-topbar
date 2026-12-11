@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -41,9 +42,12 @@ static bool parse_json_bool(const char *start, const char *end, const char *key,
 static bool parse_json_int(const char *start, const char *end, const char *key, int *out) {
     const char *v = find_json_key(start, end, key);
     if (!v) return false;
+    errno = 0;
     char *ep = NULL;
     long val = strtol(v, &ep, 10);
     if (ep == v) return false;
+    if (val < -1) val = -1;
+    if (val > 65535) val = 65535;
     *out = (int)val;
     return true;
 }
@@ -105,9 +109,12 @@ static const char *find_matching_delim(const char *p, const char *end, char open
 }
 
 bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out) {
-    if (!line || !out) return false;
+    if (!line || !out || line[0] != '{') return false;
     size_t len = strlen(line);
     const char *end = line + len;
+    const char *root_end = find_matching_delim(line, end, '{', '}');
+    if (!root_end) return false;
+    end = root_end + 1;
 
     char type[32] = { 0 };
     if (!parse_json_str(line, end, "type", type, sizeof(type)) ||
@@ -162,7 +169,10 @@ bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out) {
         }
     }
 
-    *out = next;
+    if (memcmp(out, &next, sizeof(next)) == 0) {
+        return false;
+    }
+    memcpy(out, &next, sizeof(next));
     return true;
 }
 
@@ -188,16 +198,37 @@ static bool discover_socket(const char *override_sock, char *out, size_t cap) {
             return true;
         }
     }
-    const char *dir_path = (xdg && xdg[0] != '\0') ? xdg : "/tmp";
+    bool is_tmp = !(xdg && xdg[0] != '\0');
+    const char *dir_path = is_tmp ? "/tmp" : xdg;
+    uid_t uid = geteuid();
+    char prefix[64];
+    size_t prefix_len;
+    if (is_tmp) {
+        int pn = snprintf(prefix, sizeof(prefix), "scrollwm-%u-", (unsigned)uid);
+        if (pn <= 0 || (size_t)pn >= sizeof(prefix)) return false;
+        prefix_len = (size_t)pn;
+    } else {
+        memcpy(prefix, "scrollwm-", 10);
+        prefix_len = 9;
+    }
+
     DIR *dir = opendir(dir_path);
     if (!dir) return false;
     struct dirent *ent;
     bool found = false;
     while ((ent = readdir(dir)) != NULL) {
         size_t n = strlen(ent->d_name);
-        if (strncmp(ent->d_name, "scrollwm-", 9) == 0 && n > 14 && n < 120 &&
-            strcmp(ent->d_name + n - 5, ".sock") == 0) {
-            snprintf(out, cap, "%.120s/%.120s", dir_path, ent->d_name);
+        if (n > prefix_len + 5u && n < 120u &&
+            strncmp(ent->d_name, prefix, prefix_len) == 0 &&
+            strcmp(ent->d_name + n - 5u, ".sock") == 0) {
+            char cand[256];
+            int cn = snprintf(cand, sizeof(cand), "%.120s/%.120s", dir_path, ent->d_name);
+            if (cn <= 0 || (size_t)cn >= sizeof(cand)) continue;
+            struct stat st;
+            if (lstat(cand, &st) != 0 || !S_ISSOCK(st.st_mode) || st.st_uid != uid) {
+                continue;
+            }
+            snprintf(out, cap, "%s", cand);
             found = true;
             break;
         }
@@ -218,6 +249,7 @@ void stb_ipc_disconnect(struct stb_ipc *ipc) {
         ipc->fd = -1;
     }
     ipc->in_len = 0;
+    ipc->discard_line = false;
     ipc->state.connected = false;
 }
 
@@ -246,6 +278,14 @@ bool stb_ipc_connect(struct stb_ipc *ipc, const char *override_sock) {
         return false;
     }
 
+    struct ucred cred;
+    socklen_t cred_len = sizeof(cred);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &cred_len) != 0 ||
+        cred.uid != geteuid()) {
+        close(fd);
+        return false;
+    }
+
     const char *sub = "subscribe\n";
     if (send(fd, sub, strlen(sub), MSG_NOSIGNAL) != (ssize_t)strlen(sub)) {
         close(fd);
@@ -266,6 +306,7 @@ bool stb_ipc_poll_read(struct stb_ipc *ipc) {
         size_t avail = sizeof(ipc->in_buf) - 1 - ipc->in_len;
         if (avail == 0) {
             ipc->in_len = 0;
+            ipc->discard_line = true;
             avail = sizeof(ipc->in_buf) - 1;
         }
         ssize_t n = recv(ipc->fd, ipc->in_buf + ipc->in_len, avail, MSG_DONTWAIT);
@@ -283,9 +324,13 @@ bool stb_ipc_poll_read(struct stb_ipc *ipc) {
 
         char *nl;
         while ((nl = memchr(ipc->in_buf, '\n', ipc->in_len)) != NULL) {
-            *nl = '\0';
-            if (stb_ipc_parse_state_json(ipc->in_buf, &ipc->state)) {
-                updated = true;
+            if (ipc->discard_line) {
+                ipc->discard_line = false;
+            } else {
+                *nl = '\0';
+                if (stb_ipc_parse_state_json(ipc->in_buf, &ipc->state)) {
+                    updated = true;
+                }
             }
             size_t consumed = (size_t)(nl - ipc->in_buf) + 1;
             size_t rem = ipc->in_len - consumed;
@@ -304,7 +349,7 @@ bool stb_ipc_send_action(struct stb_ipc *ipc, const char *action_cmd) {
     if (n <= 0 || (size_t)n >= sizeof(msg)) return false;
     ssize_t sent = send(ipc->fd, msg, (size_t)n, MSG_NOSIGNAL | MSG_DONTWAIT);
     if (sent != (ssize_t)n) {
-        if (sent < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+        if (sent >= 0 || (errno != EAGAIN && errno != EWOULDBLOCK)) {
             stb_ipc_disconnect(ipc);
         }
         return false;

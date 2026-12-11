@@ -262,7 +262,8 @@ static uint32_t utf8_next(const char **sp) {
 }
 
 static const struct cached_glyph *get_glyph(struct stb_renderer *r, uint32_t cp, bool bold) {
-    uint32_t slot = ((cp * 2654435761u) ^ (bold ? 0x9E3779B9u : 0u)) % GLYPH_CACHE_CAP;
+    uint32_t h = (cp * 2654435761u) ^ (bold ? 0x9E3779B9u : 0u);
+    uint32_t slot = (h >> 23) & (GLYPH_CACHE_CAP - 1u);
     struct cached_glyph *g = &r->cache[slot];
     if (g->valid && g->codepoint == cp && g->bold == bold) {
         return g;
@@ -451,6 +452,31 @@ static void draw_battery_icon(uint32_t *px, int bw, int bh,
 
 /* ---------- Main Bar Composition ---------- */
 
+void stb_format_clock(const struct stb_config *cfg, bool show_seconds, char *buf, size_t cap) {
+    if (!buf || cap == 0) return;
+    buf[0] = '\0';
+    time_t now = time(NULL);
+    struct tm tm_now;
+    localtime_r(&now, &tm_now);
+    size_t n = 0;
+    if (show_seconds) {
+        n = strftime(buf, cap, "%a %b %e  %H:%M:%S", &tm_now);
+    } else if (cfg && cfg->clock_format[0] != '\0') {
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
+        n = strftime(buf, cap, cfg->clock_format, &tm_now);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
+    }
+    if (n == 0) {
+        n = strftime(buf, cap, "%a %b %e  %H:%M", &tm_now);
+        if (n == 0) buf[0] = '\0';
+    }
+}
+
 void stb_renderer_draw(struct stb_renderer *r,
                        uint32_t *pixels, int phys_w, int phys_h, double scale,
                        const struct stb_config *cfg,
@@ -484,23 +510,7 @@ void stb_renderer_draw(struct stb_renderer *r,
 
     /* 2. CENTER ZONE: Calm macOS Date & Clock */
     char clock_buf[64] = { 0 };
-    time_t now = time(NULL);
-    struct tm tm_now;
-    localtime_r(&now, &tm_now);
-    if (show_seconds) {
-        strftime(clock_buf, sizeof(clock_buf), "%a %b %e  %H:%M:%S", &tm_now);
-    } else if (cfg->clock_format[0] != '\0') {
-#if defined(__GNUC__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wformat-nonliteral"
-#endif
-        strftime(clock_buf, sizeof(clock_buf), cfg->clock_format, &tm_now);
-#if defined(__GNUC__)
-#pragma GCC diagnostic pop
-#endif
-    } else {
-        strftime(clock_buf, sizeof(clock_buf), "%a %b %e  %H:%M", &tm_now);
-    }
+    stb_format_clock(cfg, show_seconds, clock_buf, sizeof(clock_buf));
 
     int clock_tw = measure_text(r, clock_buf, true);
     int clock_pad = (int)llround(10.0 * scale);

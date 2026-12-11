@@ -5,6 +5,7 @@
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
@@ -13,10 +14,16 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/timerfd.h>
+#include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
-#define STB_SHM_BUFS 2
+#define STB_SHM_BUFS      3
+#define STB_MAX_OUTPUTS   8
+#define STB_SCROLL_THRESH 15.0
+#define STB_SCROLL_MIN_MS 60u
+
+struct stb_app;
 
 struct shm_slot {
     struct wl_buffer *buffer;
@@ -25,6 +32,29 @@ struct shm_slot {
     int width;
     int height;
     bool busy;
+    bool destroy_on_release;
+};
+
+struct stb_output {
+    struct stb_app *app;
+    struct wl_output *wl_out;
+    uint32_t name;
+    int32_t scale;
+};
+
+struct stb_display_snap {
+    char clock_str[64];
+    int cpu_pct;
+    int ram_tenths;
+    bool ram_shown;
+    bool net_up;
+    bool net_wifi;
+    bool has_battery;
+    int bat_pct;
+    bool bat_charging;
+    bool has_volume;
+    int vol_pct;
+    bool vol_muted;
 };
 
 struct stb_app {
@@ -34,6 +64,7 @@ struct stb_app {
     struct stb_sysinfo sys;
     struct stb_renderer *renderer;
     const char *sock_override;
+    int tfd;
 
     /* Wayland client globals & objects */
     struct wl_display *display;
@@ -41,6 +72,7 @@ struct stb_app {
     struct wl_compositor *compositor;
     struct wl_shm *shm;
     struct wl_seat *seat;
+    uint32_t seat_ver;
     struct wl_pointer *pointer;
     struct zwlr_layer_shell_v1 *layer_shell;
     struct wp_fractional_scale_manager_v1 *fscale_mgr;
@@ -50,23 +82,40 @@ struct stb_app {
     struct zwlr_layer_surface_v1 *layer_surface;
     struct wp_fractional_scale_v1 *fscale;
     struct wp_viewport *viewport;
+    struct wl_callback *frame_cb;
 
-    /* Geometry & double-buffered SHM */
+    struct stb_output outputs[STB_MAX_OUTPUTS];
+    int output_count;
+    struct wl_output *cur_output;
+    bool has_fscale;
+
+    /* Geometry & triple-buffered SHM */
     int logical_w;
     int logical_h;
     double scale;
     bool configured;
     bool needs_redraw;
     struct shm_slot slots[STB_SHM_BUFS];
+    struct stb_display_snap last_snap;
 
-    /* Pointer & interactive hitboxes */
+    /* Pointer, scroll accumulation & interactive hitboxes */
     double ptr_x;
     double ptr_y;
     bool ptr_inside;
     int hover_idx;
     bool show_seconds;
+    double axis_accum;
+    int32_t axis_discrete_pending;
+    bool axis_got_discrete;
+    uint64_t last_scroll_ms;
+    uint64_t last_vol_probe_ms;
     struct stb_hitbox hits[STB_MAX_HITBOXES];
     int hit_count;
+
+    /* Periodic timers & IPC backoff */
+    uint64_t last_sys_update_ms;
+    uint64_t ipc_retry_ms;
+    uint64_t ipc_next_retry_ms;
 };
 
 static volatile sig_atomic_t g_stop = 0;
@@ -76,12 +125,59 @@ static void on_sig(int sig) {
     g_stop = 1;
 }
 
-/* ---------- Double-Buffered wl_shm Management ---------- */
+static uint64_t monotonic_ms(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
+    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static void update_timerfd(int tfd, bool show_seconds) {
+    if (tfd < 0) return;
+    time_t sec = show_seconds ? 1 : 2;
+    struct itimerspec its = {
+        .it_value = { .tv_sec = sec, .tv_nsec = 0 },
+        .it_interval = { .tv_sec = sec, .tv_nsec = 0 },
+    };
+    (void)timerfd_settime(tfd, 0, &its, NULL);
+}
+
+static void capture_display_snap(const struct stb_app *app, struct stb_display_snap *snap) {
+    memset(snap, 0, sizeof(*snap));
+    stb_format_clock(&app->config, app->show_seconds, snap->clock_str, sizeof(snap->clock_str));
+    if (app->config.show_cpu) {
+        snap->cpu_pct = app->sys.cpu_pct;
+    }
+    if (app->config.show_ram && app->sys.ram_total_gb > 0.1) {
+        snap->ram_shown = true;
+        snap->ram_tenths = (int)llround(app->sys.ram_used_gb * 10.0);
+    }
+    if (app->config.show_net) {
+        snap->net_up = app->sys.net_up;
+        snap->net_wifi = app->sys.net_wifi;
+    }
+    if (app->config.show_battery && app->sys.has_battery) {
+        snap->has_battery = true;
+        snap->bat_pct = app->sys.bat_pct;
+        snap->bat_charging = app->sys.bat_charging;
+    }
+    if (app->config.show_volume && app->sys.has_volume) {
+        snap->has_volume = true;
+        snap->vol_pct = app->sys.vol_pct;
+        snap->vol_muted = app->sys.vol_muted;
+    }
+}
+
+/* ---------- Triple-Buffered wl_shm Management ---------- */
+
+static void destroy_shm_slot(struct shm_slot *slot);
 
 static void on_buf_release(void *data, struct wl_buffer *buf) {
     struct shm_slot *slot = data;
     (void)buf;
     slot->busy = false;
+    if (slot->destroy_on_release) {
+        destroy_shm_slot(slot);
+    }
 }
 
 static const struct wl_buffer_listener buf_listener = {
@@ -101,9 +197,33 @@ static void destroy_shm_slot(struct shm_slot *slot) {
     slot->width = 0;
     slot->height = 0;
     slot->busy = false;
+    slot->destroy_on_release = false;
 }
 
 static struct shm_slot *acquire_shm_slot(struct stb_app *app, int w, int h) {
+    if (w <= 0 || h <= 0) return NULL;
+    if ((size_t)w > (size_t)INT32_MAX / 4u) return NULL;
+    size_t stride = (size_t)w * 4u;
+    if ((size_t)h > (size_t)INT32_MAX / stride) return NULL;
+    size_t size = stride * (size_t)h;
+
+    /* Mark any busy slot with mismatched dimensions for deferred cleanup */
+    for (int i = 0; i < STB_SHM_BUFS; i++) {
+        if (app->slots[i].busy && app->slots[i].buffer &&
+            (app->slots[i].width != w || app->slots[i].height != h)) {
+            app->slots[i].destroy_on_release = true;
+        }
+    }
+
+    /* Prefer a free slot that already matches the requested dimensions */
+    for (int i = 0; i < STB_SHM_BUFS; i++) {
+        if (!app->slots[i].busy && app->slots[i].buffer &&
+            app->slots[i].width == w && app->slots[i].height == h) {
+            return &app->slots[i];
+        }
+    }
+
+    /* Otherwise pick any free slot (never draw into or destroy a busy slot) */
     struct shm_slot *chosen = NULL;
     for (int i = 0; i < STB_SHM_BUFS; i++) {
         if (!app->slots[i].busy) {
@@ -111,15 +231,9 @@ static struct shm_slot *acquire_shm_slot(struct stb_app *app, int w, int h) {
             break;
         }
     }
-    if (!chosen) chosen = &app->slots[0];
-
-    if (chosen->buffer && chosen->width == w && chosen->height == h) {
-        return chosen;
-    }
+    if (!chosen) return NULL;
 
     destroy_shm_slot(chosen);
-    size_t stride = (size_t)w * 4u;
-    size_t size = stride * (size_t)h;
     int fd = memfd_create("scrolltb-shm", MFD_CLOEXEC);
     if (fd < 0) return NULL;
     if (ftruncate(fd, (off_t)size) < 0) {
@@ -155,24 +269,55 @@ static struct shm_slot *acquire_shm_slot(struct stb_app *app, int w, int h) {
     chosen->width = w;
     chosen->height = h;
     chosen->busy = false;
+    chosen->destroy_on_release = false;
     return chosen;
 }
+
+static void on_frame_done(void *data, struct wl_callback *cb, uint32_t time) {
+    struct stb_app *app = data;
+    (void)time;
+    if (app->frame_cb == cb) {
+        app->frame_cb = NULL;
+    }
+    wl_callback_destroy(cb);
+}
+
+static const struct wl_callback_listener frame_listener = {
+    .done = on_frame_done,
+};
 
 static void render_and_commit(struct stb_app *app) {
     if (!app->configured || app->logical_w <= 0 || app->logical_h <= 0 || !app->renderer) {
         return;
     }
+    if (app->frame_cb) {
+        return;
+    }
 
     double sc = app->scale > 0.0 ? app->scale : 1.0;
-    int phys_w = (int)llround((double)app->logical_w * sc);
-    int phys_h = (int)llround((double)app->logical_h * sc);
+    int phys_w;
+    int phys_h;
+    double draw_scale;
+    int buf_scale = 1;
+    if (app->viewport) {
+        phys_w = (int)llround((double)app->logical_w * sc);
+        phys_h = (int)llround((double)app->logical_h * sc);
+        draw_scale = sc;
+    } else {
+        buf_scale = (int)ceil(sc);
+        if (buf_scale < 1) buf_scale = 1;
+        phys_w = app->logical_w * buf_scale;
+        phys_h = app->logical_h * buf_scale;
+        draw_scale = (double)buf_scale;
+    }
     if (phys_w < 1) phys_w = 1;
     if (phys_h < 1) phys_h = 1;
 
     struct shm_slot *slot = acquire_shm_slot(app, phys_w, phys_h);
     if (!slot) return;
 
-    stb_renderer_draw(app->renderer, slot->data, phys_w, phys_h, sc,
+    capture_display_snap(app, &app->last_snap);
+    stb_renderer_draw(app->renderer, slot->data, phys_w, phys_h, draw_scale,
                       &app->config, &app->ipc.state, &app->sys,
                       app->show_seconds, app->hover_idx,
                       app->hits, &app->hit_count);
@@ -180,9 +325,12 @@ static void render_and_commit(struct stb_app *app) {
     if (app->viewport) {
         wp_viewport_set_destination(app->viewport, app->logical_w, app->logical_h);
     } else {
-        int isc = (int)ceil(sc);
-        if (isc < 1) isc = 1;
-        wl_surface_set_buffer_scale(app->surface, isc);
+        wl_surface_set_buffer_scale(app->surface, buf_scale);
+    }
+
+    app->frame_cb = wl_surface_frame(app->surface);
+    if (app->frame_cb) {
+        wl_callback_add_listener(app->frame_cb, &frame_listener, app);
     }
 
     slot->busy = true;
@@ -221,6 +369,13 @@ static void on_ptr_enter(void *data, struct wl_pointer *ptr, uint32_t serial,
     app->ptr_x = wl_fixed_to_double(sx);
     app->ptr_y = wl_fixed_to_double(sy);
     update_hover(app);
+    if (app->config.show_volume) {
+        uint64_t now = monotonic_ms();
+        if (now - app->last_vol_probe_ms >= 2000u) {
+            app->last_vol_probe_ms = now;
+            stb_sysinfo_probe_volume_async(&app->sys);
+        }
+    }
 }
 
 static void on_ptr_leave(void *data, struct wl_pointer *ptr, uint32_t serial,
@@ -228,6 +383,9 @@ static void on_ptr_leave(void *data, struct wl_pointer *ptr, uint32_t serial,
     struct stb_app *app = data;
     (void)ptr; (void)serial; (void)surf;
     app->ptr_inside = false;
+    app->axis_accum = 0.0;
+    app->axis_discrete_pending = 0;
+    app->axis_got_discrete = false;
     update_hover(app);
 }
 
@@ -275,13 +433,13 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
     case STB_HIT_CLOCK:
         if (button == 0x110u /* BTN_LEFT */) {
             app->show_seconds = !app->show_seconds;
+            update_timerfd(app->tfd, app->show_seconds);
             app->needs_redraw = true;
         }
         break;
     case STB_HIT_VOLUME:
         if (button == 0x110u || button == 0x112u) {
             stb_sysinfo_toggle_mute(&app->sys);
-            app->needs_redraw = true;
         }
         break;
     default:
@@ -289,20 +447,34 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
     }
 }
 
-static void on_ptr_axis(void *data, struct wl_pointer *ptr, uint32_t time,
-                        uint32_t axis, wl_fixed_t value) {
-    struct stb_app *app = data;
-    (void)ptr; (void)time;
-    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
-    double v = wl_fixed_to_double(value);
-    int dir = v > 0.0 ? 1 : (v < 0.0 ? -1 : 0);
-    if (dir == 0) return;
+static void handle_scroll_frame(struct stb_app *app) {
+    int steps = 0;
+    if (app->axis_got_discrete) {
+        steps = app->axis_discrete_pending;
+        app->axis_discrete_pending = 0;
+        app->axis_got_discrete = false;
+        app->axis_accum = 0.0;
+    } else {
+        while (app->axis_accum >= STB_SCROLL_THRESH) {
+            steps++;
+            app->axis_accum -= STB_SCROLL_THRESH;
+        }
+        while (app->axis_accum <= -STB_SCROLL_THRESH) {
+            steps--;
+            app->axis_accum += STB_SCROLL_THRESH;
+        }
+    }
+    if (steps == 0) return;
 
+    uint64_t now = monotonic_ms();
+    if (now - app->last_scroll_ms < STB_SCROLL_MIN_MS) return;
+    app->last_scroll_ms = now;
+
+    int dir = steps > 0 ? 1 : -1;
     int idx = hit_at(app, app->ptr_x);
     if (idx >= 0 && idx < app->hit_count) {
         if (app->hits[idx].kind == STB_HIT_VOLUME) {
             stb_sysinfo_adjust_volume(&app->sys, dir < 0 ? 5 : -5);
-            app->needs_redraw = true;
             return;
         }
         if (app->hits[idx].kind == STB_HIT_WORKSPACE) {
@@ -314,10 +486,40 @@ static void on_ptr_axis(void *data, struct wl_pointer *ptr, uint32_t time,
     stb_ipc_send_action(&app->ipc, dir > 0 ? "focus-right" : "focus-left");
 }
 
-static void on_ptr_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
+static void on_ptr_axis(void *data, struct wl_pointer *ptr, uint32_t time,
+                        uint32_t axis, wl_fixed_t value) {
+    struct stb_app *app = data;
+    (void)ptr; (void)time;
+    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+    app->axis_accum += wl_fixed_to_double(value);
+    if (app->seat_ver < 5u) {
+        handle_scroll_frame(app);
+    }
+}
+
+static void on_ptr_frame(void *data, struct wl_pointer *p) {
+    struct stb_app *app = data;
+    (void)p;
+    handle_scroll_frame(app);
+}
+
 static void on_ptr_axis_source(void *d, struct wl_pointer *p, uint32_t s) { (void)d; (void)p; (void)s; }
-static void on_ptr_axis_stop(void *d, struct wl_pointer *p, uint32_t t, uint32_t a) { (void)d; (void)p; (void)t; (void)a; }
-static void on_ptr_axis_discrete(void *d, struct wl_pointer *p, uint32_t a, int32_t v) { (void)d; (void)p; (void)a; (void)v; }
+
+static void on_ptr_axis_stop(void *data, struct wl_pointer *p, uint32_t t, uint32_t axis) {
+    struct stb_app *app = data;
+    (void)p; (void)t;
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        app->axis_accum = 0.0;
+    }
+}
+
+static void on_ptr_axis_discrete(void *data, struct wl_pointer *p, uint32_t axis, int32_t discrete) {
+    struct stb_app *app = data;
+    (void)p;
+    if (axis != WL_POINTER_AXIS_VERTICAL_SCROLL) return;
+    app->axis_discrete_pending += discrete;
+    app->axis_got_discrete = true;
+}
 
 static const struct wl_pointer_listener ptr_listener = {
     .enter = on_ptr_enter,
@@ -371,6 +573,7 @@ static const struct zwlr_layer_surface_v1_listener layer_listener = {
 static void on_preferred_scale(void *data, struct wp_fractional_scale_v1 *fs, uint32_t scale120) {
     struct stb_app *app = data;
     (void)fs;
+    app->has_fscale = true;
     double next = (double)scale120 / 120.0;
     if (next >= 0.5 && next <= 4.0 && fabs(next - app->scale) > 1e-3) {
         app->scale = next;
@@ -380,6 +583,72 @@ static void on_preferred_scale(void *data, struct wp_fractional_scale_v1 *fs, ui
 
 static const struct wp_fractional_scale_v1_listener fscale_listener = {
     .preferred_scale = on_preferred_scale,
+};
+
+/* ---------- Output Scale & Surface Enter Fallback ---------- */
+
+static void on_output_geometry(void *d, struct wl_output *o, int32_t x, int32_t y,
+                               int32_t pw, int32_t ph, int32_t sp,
+                               const char *make, const char *model, int32_t tr) {
+    (void)d; (void)o; (void)x; (void)y; (void)pw; (void)ph;
+    (void)sp; (void)make; (void)model; (void)tr;
+}
+static void on_output_mode(void *d, struct wl_output *o, uint32_t flags,
+                           int32_t w, int32_t h, int32_t refresh) {
+    (void)d; (void)o; (void)flags; (void)w; (void)h; (void)refresh;
+}
+static void on_output_done(void *d, struct wl_output *o) { (void)d; (void)o; }
+
+static void on_output_scale(void *data, struct wl_output *wl_out, int32_t factor) {
+    struct stb_output *out = data;
+    if (factor < 1) factor = 1;
+    out->scale = factor;
+    if (!out->app->has_fscale &&
+        (out->app->cur_output == NULL || out->app->cur_output == wl_out)) {
+        double next = (double)factor;
+        if (fabs(next - out->app->scale) > 1e-3) {
+            out->app->scale = next;
+            out->app->needs_redraw = true;
+        }
+    }
+}
+
+static const struct wl_output_listener output_listener = {
+    .geometry = on_output_geometry,
+    .mode = on_output_mode,
+    .done = on_output_done,
+    .scale = on_output_scale,
+};
+
+static void on_surface_enter(void *data, struct wl_surface *surf, struct wl_output *output) {
+    struct stb_app *app = data;
+    (void)surf;
+    app->cur_output = output;
+    if (!app->has_fscale) {
+        for (int i = 0; i < app->output_count; i++) {
+            if (app->outputs[i].wl_out == output && app->outputs[i].scale >= 1) {
+                double next = (double)app->outputs[i].scale;
+                if (fabs(next - app->scale) > 1e-3) {
+                    app->scale = next;
+                    app->needs_redraw = true;
+                }
+                break;
+            }
+        }
+    }
+}
+
+static void on_surface_leave(void *data, struct wl_surface *surf, struct wl_output *output) {
+    struct stb_app *app = data;
+    (void)surf;
+    if (app->cur_output == output) {
+        app->cur_output = NULL;
+    }
+}
+
+static const struct wl_surface_listener surface_listener = {
+    .enter = on_surface_enter,
+    .leave = on_surface_leave,
 };
 
 /* ---------- Wayland Registry ---------- */
@@ -392,8 +661,20 @@ static void on_global(void *data, struct wl_registry *reg,
     } else if (strcmp(iface, wl_shm_interface.name) == 0) {
         app->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
     } else if (strcmp(iface, wl_seat_interface.name) == 0) {
-        app->seat = wl_registry_bind(reg, name, &wl_seat_interface, ver < 5 ? ver : 5);
+        app->seat_ver = ver < 5 ? ver : 5;
+        app->seat = wl_registry_bind(reg, name, &wl_seat_interface, app->seat_ver);
         wl_seat_add_listener(app->seat, &seat_listener, app);
+    } else if (strcmp(iface, wl_output_interface.name) == 0 &&
+               app->output_count < STB_MAX_OUTPUTS) {
+        uint32_t out_ver = ver < 2 ? ver : 2;
+        struct stb_output *out = &app->outputs[app->output_count++];
+        out->app = app;
+        out->name = name;
+        out->scale = 1;
+        out->wl_out = wl_registry_bind(reg, name, &wl_output_interface, out_ver);
+        if (out->wl_out) {
+            wl_output_add_listener(out->wl_out, &output_listener, out);
+        }
     } else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
         app->layer_shell = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface,
                                             ver < 4 ? ver : 4);
@@ -404,7 +685,20 @@ static void on_global(void *data, struct wl_registry *reg,
     }
 }
 
-static void on_global_remove(void *d, struct wl_registry *r, uint32_t n) { (void)d; (void)r; (void)n; }
+static void on_global_remove(void *data, struct wl_registry *r, uint32_t name) {
+    struct stb_app *app = data;
+    (void)r;
+    for (int i = 0; i < app->output_count; i++) {
+        if (app->outputs[i].name == name && app->outputs[i].wl_out) {
+            if (app->cur_output == app->outputs[i].wl_out) {
+                app->cur_output = NULL;
+            }
+            wl_output_destroy(app->outputs[i].wl_out);
+            app->outputs[i].wl_out = NULL;
+            break;
+        }
+    }
+}
 
 static const struct wl_registry_listener reg_listener = {
     .global = on_global,
@@ -437,6 +731,8 @@ int main(int argc, char **argv) {
     app.running = true;
     app.scale = 1.0;
     app.hover_idx = -1;
+    app.tfd = -1;
+    app.ipc_retry_ms = 2000u;
     app.sock_override = sock_path;
 
     stb_config_load_auto(&app.config, cfg_path);
@@ -451,11 +747,15 @@ int main(int argc, char **argv) {
 
     stb_sysinfo_init(&app.sys);
     stb_ipc_init(&app.ipc);
-    stb_ipc_connect(&app.ipc, app.sock_override);
+    if (!stb_ipc_connect(&app.ipc, app.sock_override)) {
+        app.ipc_next_retry_ms = monotonic_ms() + app.ipc_retry_ms;
+        app.ipc_retry_ms *= 2u;
+    }
 
     app.display = wl_display_connect(NULL);
     if (!app.display) {
         fprintf(stderr, "[scrolltb] failed to connect to Wayland display\n");
+        stb_sysinfo_destroy(&app.sys);
         stb_ipc_disconnect(&app.ipc);
         stb_renderer_destroy(app.renderer);
         stb_config_free(&app.config);
@@ -472,6 +772,7 @@ int main(int argc, char **argv) {
     }
 
     app.surface = wl_compositor_create_surface(app.compositor);
+    wl_surface_add_listener(app.surface, &surface_listener, &app);
     app.layer_surface = zwlr_layer_shell_v1_get_layer_surface(
         app.layer_shell, app.surface, NULL,
         ZWLR_LAYER_SHELL_V1_LAYER_TOP, "scrolltb");
@@ -497,21 +798,22 @@ int main(int argc, char **argv) {
     wl_surface_commit(app.surface);
     wl_display_roundtrip(app.display);
 
-    /* 1-second timerfd for crisp clock + lightweight 2s system stat updates */
-    int tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-    if (tfd >= 0) {
-        struct itimerspec its = {
-            .it_value = { .tv_sec = 1, .tv_nsec = 0 },
-            .it_interval = { .tv_sec = 1, .tv_nsec = 0 },
-        };
-        timerfd_settime(tfd, 0, &its, NULL);
+    /* Start initial volume probe asynchronously AFTER Wayland connect */
+    uint64_t start_ms = monotonic_ms();
+    app.last_sys_update_ms = start_ms;
+    app.last_vol_probe_ms = start_ms;
+    if (app.config.show_volume) {
+        stb_sysinfo_probe_volume_async(&app.sys);
     }
 
+    /* Timerfd: 1s when show_seconds is enabled, 2s otherwise */
+    app.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
+    update_timerfd(app.tfd, app.show_seconds);
+
     int wl_fd = wl_display_get_fd(app.display);
-    unsigned int tick = 0;
 
     while (app.running && !g_stop) {
-        if (app.needs_redraw) {
+        if (app.needs_redraw && !app.frame_cb) {
             render_and_commit(&app);
         }
 
@@ -520,11 +822,26 @@ int main(int argc, char **argv) {
         }
         wl_display_flush(app.display);
 
-        struct pollfd pfds[3];
-        pfds[0] = (struct pollfd){ .fd = wl_fd, .events = POLLIN };
-        pfds[1] = (struct pollfd){ .fd = tfd, .events = POLLIN };
-        pfds[2] = (struct pollfd){ .fd = app.ipc.fd, .events = POLLIN };
-        nfds_t nfds = (app.ipc.fd >= 0) ? 3u : 2u;
+        struct pollfd pfds[4];
+        nfds_t nfds = 0;
+        nfds_t idx_wl = nfds++;
+        pfds[idx_wl] = (struct pollfd){ .fd = wl_fd, .events = POLLIN };
+        nfds_t idx_tfd = (nfds_t)-1;
+        if (app.tfd >= 0) {
+            idx_tfd = nfds++;
+            pfds[idx_tfd] = (struct pollfd){ .fd = app.tfd, .events = POLLIN };
+        }
+        nfds_t idx_ipc = (nfds_t)-1;
+        if (app.ipc.fd >= 0) {
+            idx_ipc = nfds++;
+            pfds[idx_ipc] = (struct pollfd){ .fd = app.ipc.fd, .events = POLLIN };
+        }
+        nfds_t idx_vol = (nfds_t)-1;
+        int vol_fd = stb_sysinfo_vol_fd(&app.sys);
+        if (vol_fd >= 0) {
+            idx_vol = nfds++;
+            pfds[idx_vol] = (struct pollfd){ .fd = vol_fd, .events = POLLIN };
+        }
 
         int pr = poll(pfds, nfds, -1);
         if (pr < 0) {
@@ -533,44 +850,77 @@ int main(int argc, char **argv) {
             break;
         }
 
-        if (pfds[0].revents & POLLIN) {
+        if (pfds[idx_wl].revents & POLLIN) {
             if (wl_display_read_events(app.display) < 0) break;
             wl_display_dispatch_pending(app.display);
         } else {
             wl_display_cancel_read(app.display);
         }
-        if (pfds[0].revents & (POLLHUP | POLLERR)) break;
+        if (pfds[idx_wl].revents & (POLLHUP | POLLERR)) break;
 
-        if (nfds == 3u && (pfds[2].revents & (POLLIN | POLLHUP | POLLERR))) {
+        if (idx_ipc != (nfds_t)-1 && (pfds[idx_ipc].revents & (POLLIN | POLLHUP | POLLERR))) {
             if (stb_ipc_poll_read(&app.ipc)) {
+                app.needs_redraw = true;
+            }
+            if (app.ipc.fd < 0) {
+                app.ipc_retry_ms = 2000u;
+                app.ipc_next_retry_ms = monotonic_ms() + app.ipc_retry_ms;
+            }
+        }
+
+        if (idx_vol != (nfds_t)-1 && (pfds[idx_vol].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (stb_sysinfo_poll_volume(&app.sys)) {
                 app.needs_redraw = true;
             }
         }
 
-        if (tfd >= 0 && (pfds[1].revents & POLLIN)) {
+        if (idx_tfd != (nfds_t)-1 && (pfds[idx_tfd].revents & POLLIN)) {
             uint64_t exp = 0;
-            if (read(tfd, &exp, sizeof(exp)) > 0) {
-                tick++;
-                if ((tick % 2u) == 0u) {
-                    stb_sysinfo_update(&app.sys, false);
-                    app.needs_redraw = true;
-                } else if (app.show_seconds) {
+            if (read(app.tfd, &exp, sizeof(exp)) > 0) {
+                uint64_t now_ms = monotonic_ms();
+                if (stb_sysinfo_poll_volume(&app.sys)) {
                     app.needs_redraw = true;
                 }
-                /* Re-attempt scrollwm IPC reconnect every 4 seconds if standalone */
-                if (app.ipc.fd < 0 && (tick % 4u) == 0u) {
+                if (now_ms - app.last_sys_update_ms >= 1900u) {
+                    app.last_sys_update_ms = now_ms;
+                    stb_sysinfo_update(&app.sys, false);
+                }
+                if (app.config.show_volume && now_ms - app.last_vol_probe_ms >= 10000u) {
+                    app.last_vol_probe_ms = now_ms;
+                    stb_sysinfo_probe_volume_async(&app.sys);
+                }
+                /* Only redraw if visible clock/sysinfo display state changed */
+                struct stb_display_snap cur_snap;
+                capture_display_snap(&app, &cur_snap);
+                if (memcmp(&cur_snap, &app.last_snap, sizeof(cur_snap)) != 0) {
+                    app.needs_redraw = true;
+                }
+                /* Re-attempt scrollwm IPC reconnect with exponential backoff */
+                if (app.ipc.fd < 0 && now_ms >= app.ipc_next_retry_ms) {
                     if (stb_ipc_connect(&app.ipc, app.sock_override)) {
+                        app.ipc_retry_ms = 2000u;
+                        app.ipc_next_retry_ms = 0;
                         app.needs_redraw = true;
+                    } else {
+                        app.ipc_next_retry_ms = now_ms + app.ipc_retry_ms;
+                        if (app.ipc_retry_ms < 60000u) {
+                            app.ipc_retry_ms *= 2u;
+                            if (app.ipc_retry_ms > 60000u) app.ipc_retry_ms = 60000u;
+                        }
                     }
                 }
             }
         }
     }
 
-    if (tfd >= 0) close(tfd);
+    if (app.tfd >= 0) close(app.tfd);
 
 cleanup:
+    if (app.frame_cb) wl_callback_destroy(app.frame_cb);
     for (int i = 0; i < STB_SHM_BUFS; i++) destroy_shm_slot(&app.slots[i]);
+    for (int i = 0; i < app.output_count; i++) {
+        if (app.outputs[i].wl_out) wl_output_destroy(app.outputs[i].wl_out);
+    }
     if (app.viewport) wp_viewport_destroy(app.viewport);
     if (app.fscale) wp_fractional_scale_v1_destroy(app.fscale);
     if (app.layer_surface) zwlr_layer_surface_v1_destroy(app.layer_surface);
@@ -584,6 +934,7 @@ cleanup:
     if (app.compositor) wl_compositor_destroy(app.compositor);
     if (app.registry) wl_registry_destroy(app.registry);
     if (app.display) wl_display_disconnect(app.display);
+    stb_sysinfo_destroy(&app.sys);
     stb_ipc_disconnect(&app.ipc);
     stb_renderer_destroy(app.renderer);
     stb_config_free(&app.config);
