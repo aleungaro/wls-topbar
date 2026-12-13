@@ -32,10 +32,12 @@ static const char *DEFAULT_CONFIG_TEXT =
     "show_title      = true\n"
     "show_workspaces = true\n"
     "show_cpu        = true\n"
+    "cpu_interval    = 5\n"
     "show_ram        = true\n"
     "show_net        = true\n"
     "show_volume     = true\n"
-    "show_battery    = true\n";
+    "show_battery    = true\n"
+    "battery_detailed = true\n";
 
 static char *trim(char *s) {
     while (*s && isspace((unsigned char)*s)) s++;
@@ -108,11 +110,13 @@ void stb_config_init_defaults(struct stb_config *cfg) {
     cfg->clock_seconds   = false;
     cfg->show_title      = true;
     cfg->show_workspaces = true;
-    cfg->show_cpu        = true;
-    cfg->show_ram        = true;
-    cfg->show_net        = true;
-    cfg->show_volume     = true;
-    cfg->show_battery    = true;
+    cfg->show_cpu         = true;
+    cfg->cpu_interval     = 5;
+    cfg->show_ram         = true;
+    cfg->show_net         = true;
+    cfg->show_volume      = true;
+    cfg->show_battery     = true;
+    cfg->battery_detailed = true;
 }
 
 bool stb_config_load_file(struct stb_config *cfg, const char *path) {
@@ -198,6 +202,10 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
             if (!parse_bool(val, &next.show_workspaces)) { ok = false; break; }
         } else if (streq_ci(key, "show_cpu")) {
             if (!parse_bool(val, &next.show_cpu)) { ok = false; break; }
+        } else if (streq_ci(key, "cpu_interval")) {
+            int ci = atoi(val);
+            if (ci < 1 || ci > 60) { ok = false; break; }
+            next.cpu_interval = ci;
         } else if (streq_ci(key, "show_ram")) {
             if (!parse_bool(val, &next.show_ram)) { ok = false; break; }
         } else if (streq_ci(key, "show_net")) {
@@ -206,6 +214,8 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
             if (!parse_bool(val, &next.show_volume)) { ok = false; break; }
         } else if (streq_ci(key, "show_battery")) {
             if (!parse_bool(val, &next.show_battery)) { ok = false; break; }
+        } else if (streq_ci(key, "battery_detailed")) {
+            if (!parse_bool(val, &next.battery_detailed)) { ok = false; break; }
         } else {
             fprintf(stderr, "[scrolltb] %s:%d: unknown key '%s'\n", path, lineno, key);
             ok = false;

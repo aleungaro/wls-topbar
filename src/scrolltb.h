@@ -35,10 +35,12 @@ struct stb_config {
     bool show_title;
     bool show_workspaces;
     bool show_cpu;
+    int cpu_interval;       /* CPU poll interval in seconds (default 5) */
     bool show_ram;
     bool show_net;
     bool show_volume;
     bool show_battery;
+    bool battery_detailed;  /* Show ETA + Watts alongside % (default true) */
 
     char *path;
 };
@@ -100,11 +102,19 @@ enum stb_vol_op {
     STB_VOL_SET,
 };
 
+enum stb_bat_state {
+    STB_BAT_DISCHARGING = 0,
+    STB_BAT_CHARGING,
+    STB_BAT_ON_AC,
+};
+
 struct stb_sysinfo {
     /* CPU delta state */
     uint64_t prev_idle;
     uint64_t prev_total;
-    int cpu_pct; /* 0..100 */
+    uint64_t last_cpu_ms;
+    int cpu_pct;  /* 0..100 */
+    int cpu_tier; /* 0: <25%, 1: 25..49%, 2: 50..74%, 3: >=75% */
 
     /* Memory */
     double ram_used_gb;
@@ -116,10 +126,15 @@ struct stb_sysinfo {
     bool net_wifi;
     char net_iface[32];
 
-    /* Battery */
+    /* Battery & AC power */
     bool has_battery;
+    bool ac_online;
     int bat_pct;
     bool bat_charging;
+    enum stb_bat_state bat_state;
+    int bat_minutes;    /* Minutes to empty or full, -1 if unavailable */
+    double bat_watts;   /* Current draw/charge rate in W, 0.0 if unavailable */
+    uint64_t last_bat_ms;
 
     /* Volume (async wpctl via posix_spawnp + non-blocking pipe) */
     bool has_volume;
@@ -139,7 +154,9 @@ struct stb_sysinfo {
 
 void stb_sysinfo_init(struct stb_sysinfo *si);
 void stb_sysinfo_destroy(struct stb_sysinfo *si);
-void stb_sysinfo_update(struct stb_sysinfo *si, bool probe_volume);
+void stb_sysinfo_update(struct stb_sysinfo *si, int cpu_interval_sec, bool probe_volume);
+int stb_cpu_tier(int pct);
+void stb_format_battery(const struct stb_sysinfo *si, bool detailed, char *buf, size_t cap);
 void stb_sysinfo_probe_volume_async(struct stb_sysinfo *si);
 int stb_sysinfo_vol_fd(const struct stb_sysinfo *si);
 bool stb_sysinfo_poll_volume(struct stb_sysinfo *si);
@@ -155,6 +172,8 @@ enum stb_hit_kind {
     STB_HIT_WORKSPACE,
     STB_HIT_CLOCK,
     STB_HIT_VOLUME,
+    STB_HIT_CPU,
+    STB_HIT_BATTERY,
 };
 
 struct stb_hitbox {
@@ -176,6 +195,8 @@ void stb_renderer_draw(struct stb_renderer *r,
                        const struct stb_wm_state *wm,
                        const struct stb_sysinfo *sys,
                        bool show_seconds,
+                       bool show_cpu_pct,
+                       bool bat_detailed,
                        int hover_idx,
                        struct stb_hitbox *out_hits, int *out_hit_count);
 

@@ -44,14 +44,19 @@ struct stb_output {
 
 struct stb_display_snap {
     char clock_str[64];
+    int cpu_tier;
     int cpu_pct;
+    bool show_cpu_pct;
     int ram_tenths;
     bool ram_shown;
     bool net_up;
     bool net_wifi;
     bool has_battery;
+    bool bat_detailed;
     int bat_pct;
-    bool bat_charging;
+    enum stb_bat_state bat_state;
+    int bat_minutes;
+    int bat_watts_int;
     bool has_volume;
     int vol_pct;
     bool vol_muted;
@@ -104,6 +109,8 @@ struct stb_app {
     bool ptr_inside;
     int hover_idx;
     bool show_seconds;
+    bool show_cpu_pct;
+    bool bat_detailed;
     double axis_accum;
     int32_t axis_discrete_pending;
     bool axis_got_discrete;
@@ -145,7 +152,9 @@ static void capture_display_snap(const struct stb_app *app, struct stb_display_s
     memset(snap, 0, sizeof(*snap));
     stb_format_clock(&app->config, app->show_seconds, snap->clock_str, sizeof(snap->clock_str));
     if (app->config.show_cpu) {
-        snap->cpu_pct = app->sys.cpu_pct;
+        snap->cpu_tier = app->sys.cpu_tier;
+        snap->show_cpu_pct = app->show_cpu_pct;
+        snap->cpu_pct = app->show_cpu_pct ? app->sys.cpu_pct : 0;
     }
     if (app->config.show_ram && app->sys.ram_total_gb > 0.1) {
         snap->ram_shown = true;
@@ -157,8 +166,11 @@ static void capture_display_snap(const struct stb_app *app, struct stb_display_s
     }
     if (app->config.show_battery && app->sys.has_battery) {
         snap->has_battery = true;
+        snap->bat_detailed = app->bat_detailed;
         snap->bat_pct = app->sys.bat_pct;
-        snap->bat_charging = app->sys.bat_charging;
+        snap->bat_state = app->sys.bat_state;
+        snap->bat_minutes = app->bat_detailed ? app->sys.bat_minutes : -1;
+        snap->bat_watts_int = app->bat_detailed ? (int)llround(app->sys.bat_watts) : 0;
     }
     if (app->config.show_volume && app->sys.has_volume) {
         snap->has_volume = true;
@@ -319,8 +331,8 @@ static void render_and_commit(struct stb_app *app) {
     capture_display_snap(app, &app->last_snap);
     stb_renderer_draw(app->renderer, slot->data, phys_w, phys_h, draw_scale,
                       &app->config, &app->ipc.state, &app->sys,
-                      app->show_seconds, app->hover_idx,
-                      app->hits, &app->hit_count);
+                      app->show_seconds, app->show_cpu_pct, app->bat_detailed,
+                      app->hover_idx, app->hits, &app->hit_count);
 
     if (app->viewport) {
         wp_viewport_set_destination(app->viewport, app->logical_w, app->logical_h);
@@ -440,6 +452,18 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
     case STB_HIT_VOLUME:
         if (button == 0x110u || button == 0x112u) {
             stb_sysinfo_toggle_mute(&app->sys);
+        }
+        break;
+    case STB_HIT_CPU:
+        if (button == 0x110u /* BTN_LEFT */) {
+            app->show_cpu_pct = !app->show_cpu_pct;
+            app->needs_redraw = true;
+        }
+        break;
+    case STB_HIT_BATTERY:
+        if (button == 0x110u /* BTN_LEFT */) {
+            app->bat_detailed = !app->bat_detailed;
+            app->needs_redraw = true;
         }
         break;
     default:
@@ -738,6 +762,7 @@ int main(int argc, char **argv) {
     stb_config_load_auto(&app.config, cfg_path);
     app.logical_h = app.config.height;
     app.show_seconds = app.config.clock_seconds;
+    app.bat_detailed = app.config.battery_detailed;
 
     app.renderer = stb_renderer_create(&app.config);
     if (!app.renderer) {
@@ -883,7 +908,7 @@ int main(int argc, char **argv) {
                 }
                 if (now_ms - app.last_sys_update_ms >= 1900u) {
                     app.last_sys_update_ms = now_ms;
-                    stb_sysinfo_update(&app.sys, false);
+                    stb_sysinfo_update(&app.sys, app.config.cpu_interval, false);
                 }
                 if (app.config.show_volume && now_ms - app.last_vol_probe_ms >= 10000u) {
                     app.last_vol_probe_ms = now_ms;

@@ -426,7 +426,8 @@ static void draw_brand_glyph(uint32_t *px, int bw, int bh,
 
 static void draw_battery_icon(uint32_t *px, int bw, int bh,
                               double x, double cy, double sc,
-                              int pct, bool charging, struct stb_color fg, struct stb_color acc) {
+                              int pct, enum stb_bat_state state,
+                              struct stb_color fg, struct stb_color acc) {
     double w = 18.0 * sc;
     double h = 9.5 * sc;
     double y = cy - h * 0.5;
@@ -443,10 +444,39 @@ static void draw_battery_icon(uint32_t *px, int bw, int bh,
     double fill_w = (w - 4.4 * sc) * ((double)clamped / 100.0);
     if (fill_w > 1.0) {
         struct stb_color fill_c = fg;
-        if (charging) fill_c = (struct stb_color){ 90, 224, 140, 255 };
+        if (state == STB_BAT_CHARGING) fill_c = (struct stb_color){ 90, 224, 140, 255 };
+        else if (state == STB_BAT_ON_AC) fill_c = acc;
         else if (clamped <= 15) fill_c = (struct stb_color){ 255, 95, 90, 255 };
-        else (void)acc;
+        else if (clamped <= 30) fill_c = (struct stb_color){ 255, 198, 88, 255 };
         fill_rounded_rect(px, bw, bh, x + 2.2 * sc, y + 2.2 * sc, fill_w, h - 4.4 * sc, 1.0 * sc, fill_c);
+    }
+}
+
+static struct stb_color cpu_tier_color(int tier) {
+    switch (tier) {
+    case 3:  return (struct stb_color){ 255, 98, 92, 255 };   /* 75-100%: coral red */
+    case 2:  return (struct stb_color){ 255, 198, 88, 245 };  /* 50-74%:  warm amber */
+    case 1:  return (struct stb_color){ 90, 224, 140, 235 };  /* 25-49%:  soft green */
+    default: return (struct stb_color){ 148, 160, 180, 220 }; /* 0-24%:   muted gray */
+    }
+}
+
+static void draw_cpu_bars(uint32_t *px, int bw, int bh,
+                          double x, double cy, double sc, int tier) {
+    if (tier < 0) tier = 0;
+    if (tier > 3) tier = 3;
+    const double bar_w = 2.8 * sc;
+    const double bar_gap = 1.8 * sc;
+    const double base_y = cy + 5.5 * sc;
+    const double heights[4] = { 4.5, 7.0, 9.5, 12.0 };
+    struct stb_color active_c = cpu_tier_color(tier);
+    struct stb_color idle_c = { 255, 255, 255, 36 };
+    for (int i = 0; i < 4; i++) {
+        double h = heights[i] * sc;
+        double bx = x + (double)i * (bar_w + bar_gap);
+        double by = base_y - h;
+        fill_rounded_rect(px, bw, bh, bx, by, bar_w, h, 1.0 * sc,
+                          (i <= tier) ? active_c : idle_c);
     }
 }
 
@@ -483,6 +513,8 @@ void stb_renderer_draw(struct stb_renderer *r,
                        const struct stb_wm_state *wm,
                        const struct stb_sysinfo *sys,
                        bool show_seconds,
+                       bool show_cpu_pct,
+                       bool bat_detailed,
                        int hover_idx,
                        struct stb_hitbox *out_hits, int *out_hit_count) {
     if (!r || !pixels || phys_w <= 0 || phys_h <= 0 || !cfg) return;
@@ -626,20 +658,35 @@ void stb_renderer_draw(struct stb_renderer *r,
     int rx = phys_w - pad_edge;
     int min_rx = clock_x1 + gap;
 
-    /* 4a. Battery (laptops only) */
+    /* 4a. Battery (laptops only — click toggles detailed ETA/W vs compact %) */
     if (cfg->show_battery && sys && sys->has_battery) {
-        char bstr[16];
-        snprintf(bstr, sizeof(bstr), "%d%%", sys->bat_pct);
+        char bstr[40];
+        stb_format_battery(sys, bat_detailed, bstr, sizeof(bstr));
         int bw_txt = measure_text(r, bstr, false);
         int icon_w = (int)llround(24.0 * scale);
-        int total_w = icon_w + bw_txt;
+        int bpad = (int)llround(6.0 * scale);
+        int total_w = icon_w + bw_txt + bpad * 2;
         if (rx - total_w > min_rx) {
             rx -= total_w;
-            draw_battery_icon(pixels, phys_w, phys_h, (double)rx, cy, scale,
-                              sys->bat_pct, sys->bat_charging, cfg->fg_color, cfg->accent_color);
-            draw_text(r, pixels, phys_w, phys_h, rx + icon_w, baseline, bstr, false,
-                      cfg->fg_color, phys_w);
-            rx -= gap;
+            int bat_hit = out_hit_count ? *out_hit_count : -1;
+            if (hover_idx >= 0 && hover_idx == bat_hit) {
+                fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y, total_w, pill_h,
+                                  pill_r, cfg->hover_color);
+            }
+            struct stb_color btxt = cfg->fg_color;
+            if (sys->bat_state == STB_BAT_CHARGING) {
+                btxt = (struct stb_color){ 120, 232, 160, 255 };
+            } else if (sys->bat_state == STB_BAT_ON_AC) {
+                btxt = cfg->accent_color;
+            } else if (sys->bat_pct <= 15) {
+                btxt = (struct stb_color){ 255, 110, 105, 255 };
+            }
+            draw_battery_icon(pixels, phys_w, phys_h, (double)(rx + bpad), cy, scale,
+                              sys->bat_pct, sys->bat_state, cfg->fg_color, cfg->accent_color);
+            draw_text(r, pixels, phys_w, phys_h, rx + bpad + icon_w, baseline, bstr, false,
+                      btxt, phys_w);
+            add_hitbox(out_hits, out_hit_count, scale, STB_HIT_BATTERY, 0, rx, rx + total_w);
+            rx -= (int)llround(6.0 * scale);
         }
     }
 
@@ -696,16 +743,32 @@ void stb_renderer_draw(struct stb_renderer *r,
         }
     }
 
-    /* 4e. CPU usage */
+    /* 4e. CPU usage (calm 4-segment color-graded micro-bar; click toggles numeric %) */
     if (cfg->show_cpu && sys) {
         char cstr[24];
-        snprintf(cstr, sizeof(cstr), "CPU %d%%", sys->cpu_pct);
+        if (show_cpu_pct) {
+            snprintf(cstr, sizeof(cstr), "CPU %d%%", sys->cpu_pct);
+        } else {
+            snprintf(cstr, sizeof(cstr), "CPU");
+        }
         int ctw = measure_text(r, cstr, false);
-        if (rx - ctw > min_rx) {
-            rx -= ctw;
-            struct stb_color cc = (sys->cpu_pct >= 80) ? cfg->accent_color : cfg->muted_color;
-            draw_text(r, pixels, phys_w, phys_h, rx, baseline, cstr, false, cc, phys_w);
-            rx -= gap;
+        int bars_w = (int)llround(18.0 * scale);
+        int bars_gap = (int)llround(5.0 * scale);
+        int cpad = (int)llround(6.0 * scale);
+        int total_w = ctw + bars_gap + bars_w + cpad * 2;
+        if (rx - total_w > min_rx) {
+            rx -= total_w;
+            int cpu_hit = out_hit_count ? *out_hit_count : -1;
+            if (hover_idx >= 0 && hover_idx == cpu_hit) {
+                fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y, total_w, pill_h,
+                                  pill_r, cfg->hover_color);
+            }
+            struct stb_color cc = (sys->cpu_tier >= 2) ? cpu_tier_color(sys->cpu_tier) : cfg->muted_color;
+            draw_text(r, pixels, phys_w, phys_h, rx + cpad, baseline, cstr, false, cc, phys_w);
+            draw_cpu_bars(pixels, phys_w, phys_h,
+                          (double)(rx + cpad + ctw + bars_gap), cy, scale, sys->cpu_tier);
+            add_hitbox(out_hits, out_hit_count, scale, STB_HIT_CPU, 0, rx, rx + total_w);
+            rx -= (int)llround(6.0 * scale);
         }
     }
 

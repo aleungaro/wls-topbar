@@ -79,9 +79,42 @@ static void test_sysinfo_probes(void) {
     struct stb_sysinfo si;
     stb_sysinfo_init(&si);
     assert(si.cpu_pct >= 0 && si.cpu_pct <= 100);
+    assert(si.cpu_tier >= 0 && si.cpu_tier <= 3);
+    assert(stb_cpu_tier(0) == 0 && stb_cpu_tier(24) == 0);
+    assert(stb_cpu_tier(25) == 1 && stb_cpu_tier(49) == 1);
+    assert(stb_cpu_tier(50) == 2 && stb_cpu_tier(74) == 2);
+    assert(stb_cpu_tier(75) == 3 && stb_cpu_tier(100) == 3);
     assert(si.ram_total_gb > 0.0);
-    printf("[PASS] scrolltb native /proc + /sys probes (RAM %.1f/%.1fG, net=%s)\n",
-           si.ram_used_gb, si.ram_total_gb, si.net_up ? "up" : "off");
+
+    /* Battery formatting across all 3 states */
+    struct stb_sysinfo mock;
+    memset(&mock, 0, sizeof(mock));
+    mock.has_battery = true;
+    mock.bat_pct = 23;
+    mock.bat_state = STB_BAT_DISCHARGING;
+    mock.bat_minutes = 75;
+    mock.bat_watts = 17.1;
+    char buf[40];
+    stb_format_battery(&mock, true, buf, sizeof(buf));
+    assert(strcmp(buf, "23% 1h15m 17W") == 0);
+    stb_format_battery(&mock, false, buf, sizeof(buf));
+    assert(strcmp(buf, "23%") == 0);
+
+    mock.bat_state = STB_BAT_CHARGING;
+    mock.bat_minutes = 42;
+    mock.bat_watts = 45.4;
+    stb_format_battery(&mock, true, buf, sizeof(buf));
+    assert(strcmp(buf, "+23% 42m 45W") == 0);
+
+    mock.bat_state = STB_BAT_ON_AC;
+    mock.bat_pct = 80;
+    stb_format_battery(&mock, true, buf, sizeof(buf));
+    assert(strcmp(buf, "AC 80%") == 0);
+
+    char live_bat[40] = "none";
+    if (si.has_battery) stb_format_battery(&si, true, live_bat, sizeof(live_bat));
+    printf("[PASS] scrolltb native /proc + /sys probes (RAM %.1f/%.1fG, net=%s, bat=%s)\n",
+           si.ram_used_gb, si.ram_total_gb, si.net_up ? "up" : "off", live_bat);
 }
 
 int main(void) {
