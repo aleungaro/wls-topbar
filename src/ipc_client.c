@@ -131,6 +131,7 @@ bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out) {
     parse_json_bool(line, end, "fullscreen", &next.fullscreen);
     parse_json_int(line, end, "workspace_index", &next.workspace_index);
     parse_json_int(line, end, "workspace_count", &next.workspace_count);
+    parse_json_str(line, end, "kb_layout", next.kb_layout, sizeof(next.kb_layout));
 
     const char *foc = find_json_key(line, end, "focused");
     if (foc && *foc == '{') {

@@ -41,6 +41,14 @@ struct stb_config {
     bool show_volume;
     bool show_battery;
     bool battery_detailed;  /* Show ETA + Watts alongside % (default true) */
+    bool show_kb_layout;    /* Show scrollwm kb_layout pill (default false) */
+
+    char *on_click_wifi;
+    char *on_click_cpu;
+    char *on_click_ram;
+    char *on_click_battery;
+    char *on_click_clock;
+    char *on_click_volume;
 
     char *path;
 };
@@ -73,6 +81,7 @@ struct stb_wm_state {
     bool focused_sticky;
     bool focused_maximized;
     int focused_column;
+    char kb_layout[32];
 
     struct stb_workspace_info workspaces[STB_MAX_WORKSPACES];
     int ws_len;
@@ -181,6 +190,8 @@ enum stb_hit_kind {
     STB_HIT_WORKSPACE,
     STB_HIT_CLOCK,
     STB_HIT_VOLUME,
+    STB_HIT_NET,
+    STB_HIT_RAM,
     STB_HIT_CPU,
     STB_HIT_BATTERY,
 };

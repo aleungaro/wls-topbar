@@ -767,16 +767,25 @@ void stb_renderer_draw(struct stb_renderer *r,
         const char *nstr = !sys->net_up ? "Offline" : (sys->net_wifi ? "Wi-Fi" : "Eth");
         int ntw = measure_text(r, nstr, false);
         int dot_w = (int)llround(10.0 * scale);
-        int total_w = dot_w + ntw;
+        int npad = cfg->on_click_wifi ? (int)llround(6.0 * scale) : 0;
+        int total_w = dot_w + ntw + npad * 2;
         if (rx - total_w > min_rx) {
             rx -= total_w;
+            if (cfg->on_click_wifi) {
+                int net_hit = out_hit_count ? *out_hit_count : -1;
+                if (hover_idx >= 0 && hover_idx == net_hit) {
+                    fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y, total_w, pill_h,
+                                      pill_r, cfg->hover_color);
+                }
+                add_hitbox(out_hits, out_hit_count, scale, STB_HIT_NET, 0, rx, rx + total_w);
+            }
             struct stb_color dc = sys->net_up
                 ? (struct stb_color){ 90, 224, 140, 230 }
                 : (struct stb_color){ 160, 165, 180, 140 };
-            fill_circle(pixels, phys_w, phys_h, (double)rx + 3.0 * scale, cy, 2.8 * scale, dc);
-            draw_text(r, pixels, phys_w, phys_h, rx + dot_w, baseline, nstr, false,
+            fill_circle(pixels, phys_w, phys_h, (double)(rx + npad) + 3.0 * scale, cy, 2.8 * scale, dc);
+            draw_text(r, pixels, phys_w, phys_h, rx + npad + dot_w, baseline, nstr, false,
                       sys->net_up ? cfg->fg_color : cfg->muted_color, phys_w);
-            rx -= gap;
+            rx -= cfg->on_click_wifi ? (int)llround(6.0 * scale) : gap;
         }
     }
 
@@ -785,11 +794,21 @@ void stb_renderer_draw(struct stb_renderer *r,
         char rstr[32];
         snprintf(rstr, sizeof(rstr), "RAM %.1fG", sys->ram_used_gb);
         int rtw = measure_text(r, rstr, false);
-        if (rx - rtw > min_rx) {
-            rx -= rtw;
-            draw_text(r, pixels, phys_w, phys_h, rx, baseline, rstr, false,
+        int rpad = cfg->on_click_ram ? (int)llround(6.0 * scale) : 0;
+        int total_w = rtw + rpad * 2;
+        if (rx - total_w > min_rx) {
+            rx -= total_w;
+            if (cfg->on_click_ram) {
+                int ram_hit = out_hit_count ? *out_hit_count : -1;
+                if (hover_idx >= 0 && hover_idx == ram_hit) {
+                    fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y, total_w, pill_h,
+                                      pill_r, cfg->hover_color);
+                }
+                add_hitbox(out_hits, out_hit_count, scale, STB_HIT_RAM, 0, rx, rx + total_w);
+            }
+            draw_text(r, pixels, phys_w, phys_h, rx + rpad, baseline, rstr, false,
                       cfg->muted_color, phys_w);
-            rx -= gap;
+            rx -= cfg->on_click_ram ? (int)llround(6.0 * scale) : gap;
         }
     }
 
@@ -822,20 +841,46 @@ void stb_renderer_draw(struct stb_renderer *r,
         }
     }
 
-    /* 4f. Optional subtle mode badge (PiP / Float / Max) */
-    if (wm && wm->has_focused && (wm->focused_sticky || wm->focused_floating)) {
-        const char *tag = wm->focused_sticky ? "PiP" : "Float";
+    /* 4f. Optional keyboard layout pill (from scrollwm IPC kb_layout) */
+    if (cfg->show_kb_layout && wm && wm->connected && wm->kb_layout[0] != '\0') {
+        int ktw = measure_text(r, wm->kb_layout, false);
+        int kpad = (int)llround(6.0 * scale);
+        int kw = ktw + kpad * 2;
+        if (rx - kw > min_rx) {
+            rx -= kw;
+            struct stb_color kbg = { 255, 255, 255, 22 };
+            fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y + 1.0 * scale,
+                              kw, pill_h - 2.0 * scale, 4.0 * scale, kbg);
+            draw_text(r, pixels, phys_w, phys_h, rx + kpad, baseline, wm->kb_layout, false,
+                      cfg->fg_color, phys_w);
+            rx -= (int)llround(6.0 * scale);
+        }
+    }
+
+    /* 4g. Optional subtle mode badge (PiP / Float / Max) */
+    if (wm && wm->has_focused &&
+        (wm->focused_sticky || wm->focused_floating || wm->focused_maximized)) {
+        const char *tag;
+        struct stb_color bc;
+        struct stb_color fc;
+        if (wm->focused_sticky) {
+            tag = "PiP";
+            bc = (struct stb_color){ 255, 194, 90, 44 };
+            fc = (struct stb_color){ 255, 204, 110, 255 };
+        } else if (wm->focused_floating) {
+            tag = "Float";
+            bc = (struct stb_color){ 127, 200, 255, 40 };
+            fc = cfg->accent_color;
+        } else {
+            tag = "Max";
+            bc = (struct stb_color){ 130, 226, 168, 42 };
+            fc = (struct stb_color){ 130, 232, 170, 255 };
+        }
         int ttw = measure_text(r, tag, true);
         int tpad = (int)llround(7.0 * scale);
         int tw = ttw + tpad * 2;
         if (rx - tw > min_rx) {
             rx -= tw;
-            struct stb_color bc = wm->focused_sticky
-                ? (struct stb_color){ 255, 194, 90, 44 }
-                : (struct stb_color){ 127, 200, 255, 40 };
-            struct stb_color fc = wm->focused_sticky
-                ? (struct stb_color){ 255, 204, 110, 255 }
-                : cfg->accent_color;
             fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y + 1.0 * scale,
                               tw, pill_h - 2.0 * scale, 4.0 * scale, bc);
             draw_text(r, pixels, phys_w, phys_h, rx + tpad, baseline, tag, true, fc, phys_w);

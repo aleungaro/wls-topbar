@@ -37,7 +37,16 @@ static const char *DEFAULT_CONFIG_TEXT =
     "show_net        = true\n"
     "show_volume     = true\n"
     "show_battery    = true\n"
-    "battery_detailed = true\n";
+    "battery_detailed = true\n"
+    "show_kb_layout  = false\n"
+    "\n"
+    "# Optional left-click shell hooks (empty = built-in click behavior)\n"
+    "# on_click_wifi    = nm-connection-editor\n"
+    "# on_click_cpu     = foot -e btop\n"
+    "# on_click_ram     = foot -e btop\n"
+    "# on_click_battery = foot -e powertop\n"
+    "# on_click_clock   = gsimplecal\n"
+    "# on_click_volume  = pavucontrol\n";
 
 static char *trim(char *s) {
     while (*s && isspace((unsigned char)*s)) s++;
@@ -91,9 +100,20 @@ static bool parse_hex_color(const char *s, struct stb_color *out) {
 
 void stb_config_free(struct stb_config *cfg) {
     if (!cfg) return;
-    free(cfg->font_path);      cfg->font_path = NULL;
-    free(cfg->font_bold_path); cfg->font_bold_path = NULL;
-    free(cfg->path);           cfg->path = NULL;
+    free(cfg->font_path);        cfg->font_path = NULL;
+    free(cfg->font_bold_path);   cfg->font_bold_path = NULL;
+    free(cfg->on_click_wifi);    cfg->on_click_wifi = NULL;
+    free(cfg->on_click_cpu);     cfg->on_click_cpu = NULL;
+    free(cfg->on_click_ram);     cfg->on_click_ram = NULL;
+    free(cfg->on_click_battery); cfg->on_click_battery = NULL;
+    free(cfg->on_click_clock);   cfg->on_click_clock = NULL;
+    free(cfg->on_click_volume);  cfg->on_click_volume = NULL;
+    free(cfg->path);             cfg->path = NULL;
+}
+
+static void set_opt_str(char **dst, const char *val) {
+    free(*dst);
+    *dst = (val && val[0] != '\0') ? strdup(val) : NULL;
 }
 
 void stb_config_init_defaults(struct stb_config *cfg) {
@@ -117,6 +137,7 @@ void stb_config_init_defaults(struct stb_config *cfg) {
     cfg->show_volume      = true;
     cfg->show_battery     = true;
     cfg->battery_detailed = true;
+    cfg->show_kb_layout   = false;
 }
 
 bool stb_config_load_file(struct stb_config *cfg, const char *path) {
@@ -216,6 +237,20 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
             if (!parse_bool(val, &next.show_battery)) { ok = false; break; }
         } else if (streq_ci(key, "battery_detailed")) {
             if (!parse_bool(val, &next.battery_detailed)) { ok = false; break; }
+        } else if (streq_ci(key, "show_kb_layout")) {
+            if (!parse_bool(val, &next.show_kb_layout)) { ok = false; break; }
+        } else if (streq_ci(key, "on_click_wifi")) {
+            set_opt_str(&next.on_click_wifi, val);
+        } else if (streq_ci(key, "on_click_cpu")) {
+            set_opt_str(&next.on_click_cpu, val);
+        } else if (streq_ci(key, "on_click_ram")) {
+            set_opt_str(&next.on_click_ram, val);
+        } else if (streq_ci(key, "on_click_battery")) {
+            set_opt_str(&next.on_click_battery, val);
+        } else if (streq_ci(key, "on_click_clock")) {
+            set_opt_str(&next.on_click_clock, val);
+        } else if (streq_ci(key, "on_click_volume")) {
+            set_opt_str(&next.on_click_volume, val);
         } else {
             fprintf(stderr, "[scrolltb] %s:%d: unknown key '%s'\n", path, lineno, key);
             ok = false;

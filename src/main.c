@@ -5,22 +5,28 @@
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <poll.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/timerfd.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
+extern char **environ;
+
 #define STB_SHM_BUFS      3
 #define STB_MAX_OUTPUTS   8
+#define STB_MAX_HOOK_PIDS 32
 #define STB_SCROLL_THRESH 15.0
 #define STB_SCROLL_MIN_MS 60u
 
@@ -69,9 +75,11 @@ struct stb_app {
     struct stb_ipc ipc;
     struct stb_sysinfo sys;
     struct stb_renderer *renderer;
+    const char *cfg_override;
     const char *sock_override;
     int tfd;
     int sfd;
+    pid_t hook_pids[STB_MAX_HOOK_PIDS];
 
     /* Wayland client globals & objects */
     struct wl_display *display;
@@ -149,6 +157,116 @@ static void update_timerfd(int tfd, bool show_seconds, int cpu_interval) {
         .it_interval = { .tv_sec = sec, .tv_nsec = 0 },
     };
     (void)timerfd_settime(tfd, 0, &its, NULL);
+}
+
+static void reap_hook_pids(struct stb_app *app) {
+    for (int i = 0; i < STB_MAX_HOOK_PIDS; i++) {
+        if (app->hook_pids[i] > 0) {
+            pid_t r = waitpid(app->hook_pids[i], NULL, WNOHANG);
+            if (r == app->hook_pids[i] || (r < 0 && errno == ECHILD)) {
+                app->hook_pids[i] = 0;
+            }
+        }
+    }
+}
+
+static void spawn_shell_hook(struct stb_app *app, const char *cmd) {
+    if (!app || !cmd || cmd[0] == '\0') return;
+    reap_hook_pids(app);
+
+    int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+    posix_spawn_file_actions_t fa;
+    if (posix_spawn_file_actions_init(&fa) != 0) {
+        if (devnull >= 0) close(devnull);
+        return;
+    }
+    if (devnull >= 0) {
+        (void)posix_spawn_file_actions_adddup2(&fa, devnull, STDIN_FILENO);
+        (void)posix_spawn_file_actions_adddup2(&fa, devnull, STDOUT_FILENO);
+        (void)posix_spawn_file_actions_adddup2(&fa, devnull, STDERR_FILENO);
+        (void)posix_spawn_file_actions_addclose(&fa, devnull);
+    }
+
+    posix_spawnattr_t attr;
+    bool has_attr = (posix_spawnattr_init(&attr) == 0);
+    if (has_attr) {
+        sigset_t sigdef, sigempty;
+        sigemptyset(&sigdef);
+        sigaddset(&sigdef, SIGPIPE);
+        sigemptyset(&sigempty);
+        (void)posix_spawnattr_setsigdefault(&attr, &sigdef);
+        (void)posix_spawnattr_setsigmask(&attr, &sigempty);
+        short flags = POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK;
+#ifdef POSIX_SPAWN_SETSID
+        flags |= POSIX_SPAWN_SETSID;
+#endif
+        (void)posix_spawnattr_setflags(&attr, flags);
+    }
+
+    char *argv[] = { "/bin/sh", "-c", (char *)cmd, NULL };
+    pid_t pid = -1;
+    int rc = posix_spawnp(&pid, "/bin/sh", &fa, has_attr ? &attr : NULL, argv, environ);
+    if (has_attr) posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&fa);
+    if (devnull >= 0) close(devnull);
+
+    if (rc == 0 && pid > 0) {
+        for (int i = 0; i < STB_MAX_HOOK_PIDS; i++) {
+            if (app->hook_pids[i] <= 0) {
+                app->hook_pids[i] = pid;
+                break;
+            }
+        }
+    }
+}
+
+static void reload_config(struct stb_app *app) {
+    int old_height = app->config.height;
+    bool loaded = false;
+    if (app->config.path && app->config.path[0] != '\0') {
+        loaded = stb_config_load_file(&app->config, app->config.path);
+    } else {
+        struct stb_config next;
+        if (stb_config_load_auto(&next, app->cfg_override)) {
+            stb_config_free(&app->config);
+            app->config = next;
+            loaded = true;
+        } else {
+            stb_config_free(&next);
+        }
+    }
+    if (!loaded) {
+        fprintf(stderr, "[scrolltb] SIGHUP config reload failed, keeping previous config\n");
+        return;
+    }
+
+    struct stb_renderer *new_r = stb_renderer_create(&app->config);
+    if (new_r) {
+        stb_renderer_destroy(app->renderer);
+        app->renderer = new_r;
+    }
+
+    if (app->layer_surface && app->config.height != old_height) {
+        app->logical_h = app->config.height;
+        zwlr_layer_surface_v1_set_size(app->layer_surface, 0, (uint32_t)app->config.height);
+        zwlr_layer_surface_v1_set_exclusive_zone(app->layer_surface, app->config.height);
+        wl_surface_commit(app->surface);
+    }
+
+    app->show_seconds = app->config.clock_seconds;
+    app->bat_detailed = app->config.battery_detailed;
+    update_timerfd(app->tfd, app->show_seconds, app->config.cpu_interval);
+
+    uint64_t now_ms = monotonic_ms();
+    app->last_sys_update_ms = now_ms;
+    stb_sysinfo_update(&app->sys, &app->config, true, app->config.show_volume);
+    if (app->config.show_volume) {
+        app->last_vol_probe_ms = now_ms;
+    }
+
+    app->hover_idx = -1;
+    app->needs_redraw = true;
+    fprintf(stderr, "[scrolltb] reloaded config on SIGHUP\n");
 }
 
 static void capture_display_snap(const struct stb_app *app, struct stb_display_snap *snap) {
@@ -449,26 +567,50 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
         break;
     case STB_HIT_CLOCK:
         if (button == 0x110u /* BTN_LEFT */) {
-            app->show_seconds = !app->show_seconds;
-            update_timerfd(app->tfd, app->show_seconds, app->config.cpu_interval);
-            app->needs_redraw = true;
+            if (app->config.on_click_clock) {
+                spawn_shell_hook(app, app->config.on_click_clock);
+            } else {
+                app->show_seconds = !app->show_seconds;
+                update_timerfd(app->tfd, app->show_seconds, app->config.cpu_interval);
+                app->needs_redraw = true;
+            }
         }
         break;
     case STB_HIT_VOLUME:
-        if (button == 0x110u || button == 0x112u) {
+        if (button == 0x110u /* BTN_LEFT */ && app->config.on_click_volume) {
+            spawn_shell_hook(app, app->config.on_click_volume);
+        } else if (button == 0x110u || button == 0x112u) {
             stb_sysinfo_toggle_mute(&app->sys);
+        }
+        break;
+    case STB_HIT_NET:
+        if (button == 0x110u /* BTN_LEFT */ && app->config.on_click_wifi) {
+            spawn_shell_hook(app, app->config.on_click_wifi);
+        }
+        break;
+    case STB_HIT_RAM:
+        if (button == 0x110u /* BTN_LEFT */ && app->config.on_click_ram) {
+            spawn_shell_hook(app, app->config.on_click_ram);
         }
         break;
     case STB_HIT_CPU:
         if (button == 0x110u /* BTN_LEFT */) {
-            app->show_cpu_pct = !app->show_cpu_pct;
-            app->needs_redraw = true;
+            if (app->config.on_click_cpu) {
+                spawn_shell_hook(app, app->config.on_click_cpu);
+            } else {
+                app->show_cpu_pct = !app->show_cpu_pct;
+                app->needs_redraw = true;
+            }
         }
         break;
     case STB_HIT_BATTERY:
         if (button == 0x110u /* BTN_LEFT */) {
-            app->bat_detailed = !app->bat_detailed;
-            app->needs_redraw = true;
+            if (app->config.on_click_battery) {
+                spawn_shell_hook(app, app->config.on_click_battery);
+            } else {
+                app->bat_detailed = !app->bat_detailed;
+                app->needs_redraw = true;
+            }
         }
         break;
     default:
@@ -770,14 +912,16 @@ int main(int argc, char **argv) {
     app.tfd = -1;
     app.sfd = -1;
     app.ipc_retry_ms = 2000u;
+    app.cfg_override = cfg_path;
     app.sock_override = sock_path;
 
     {
-        sigset_t usr1_mask;
-        sigemptyset(&usr1_mask);
-        sigaddset(&usr1_mask, SIGUSR1);
-        if (sigprocmask(SIG_BLOCK, &usr1_mask, NULL) == 0) {
-            app.sfd = signalfd(-1, &usr1_mask, SFD_NONBLOCK | SFD_CLOEXEC);
+        sigset_t sig_mask;
+        sigemptyset(&sig_mask);
+        sigaddset(&sig_mask, SIGUSR1);
+        sigaddset(&sig_mask, SIGHUP);
+        if (sigprocmask(SIG_BLOCK, &sig_mask, NULL) == 0) {
+            app.sfd = signalfd(-1, &sig_mask, SFD_NONBLOCK | SFD_CLOEXEC);
         }
     }
 
@@ -931,12 +1075,17 @@ int main(int argc, char **argv) {
         if (idx_sfd != (nfds_t)-1 && (pfds[idx_sfd].revents & POLLIN)) {
             struct signalfd_siginfo ssi;
             bool got_usr1 = false;
+            bool got_hup = false;
             while (read(app.sfd, &ssi, sizeof(ssi)) == (ssize_t)sizeof(ssi)) {
                 if (ssi.ssi_signo == SIGUSR1) {
                     got_usr1 = true;
+                } else if (ssi.ssi_signo == SIGHUP) {
+                    got_hup = true;
                 }
             }
-            if (got_usr1) {
+            if (got_hup) {
+                reload_config(&app);
+            } else if (got_usr1) {
                 uint64_t now_ms = monotonic_ms();
                 app.last_sys_update_ms = now_ms;
                 stb_sysinfo_update(&app.sys, &app.config, true, app.config.show_volume);
@@ -955,6 +1104,7 @@ int main(int argc, char **argv) {
             uint64_t exp = 0;
             if (read(app.tfd, &exp, sizeof(exp)) > 0) {
                 uint64_t now_ms = monotonic_ms();
+                reap_hook_pids(&app);
                 if (stb_sysinfo_poll_volume(&app.sys)) {
                     app.needs_redraw = true;
                 }
@@ -991,6 +1141,7 @@ int main(int argc, char **argv) {
     }
 
 cleanup:
+    reap_hook_pids(&app);
     if (app.tfd >= 0) close(app.tfd);
     if (app.sfd >= 0) close(app.sfd);
     if (app.frame_cb) wl_callback_destroy(app.frame_cb);

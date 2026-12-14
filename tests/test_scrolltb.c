@@ -17,6 +17,38 @@ static void test_config_parser(void) {
     assert(cfg.bg_color.r == 0x12 && cfg.bg_color.a == 0xE8);
     assert(cfg.accent_color.r == 0x7F && cfg.accent_color.g == 0xC8);
     assert(cfg.show_title && cfg.show_workspaces && cfg.show_cpu && cfg.show_ram);
+    assert(!cfg.show_kb_layout);
+    assert(cfg.on_click_wifi == NULL && cfg.on_click_cpu == NULL &&
+           cfg.on_click_ram == NULL && cfg.on_click_battery == NULL &&
+           cfg.on_click_clock == NULL && cfg.on_click_volume == NULL);
+
+    /* v0.3.0: show_kb_layout & on_click_* hooks + transactional reload */
+    const char *v03 = "/tmp/scrolltb_v03.conf";
+    FILE *fv = fopen(v03, "w");
+    assert(fv);
+    fprintf(fv,
+            "show_kb_layout = true\n"
+            "on_click_wifi = nm-connection-editor\n"
+            "on_click_cpu = foot -e btop\n"
+            "on_click_ram = foot -e htop\n"
+            "on_click_battery = foot -e powertop\n"
+            "on_click_clock = gsimplecal\n"
+            "on_click_volume = pavucontrol\n");
+    fclose(fv);
+    assert(stb_config_load_file(&cfg, v03));
+    assert(cfg.show_kb_layout);
+    assert(cfg.on_click_wifi && strcmp(cfg.on_click_wifi, "nm-connection-editor") == 0);
+    assert(cfg.on_click_cpu && strcmp(cfg.on_click_cpu, "foot -e btop") == 0);
+    assert(cfg.on_click_ram && strcmp(cfg.on_click_ram, "foot -e htop") == 0);
+    assert(cfg.on_click_battery && strcmp(cfg.on_click_battery, "foot -e powertop") == 0);
+    assert(cfg.on_click_clock && strcmp(cfg.on_click_clock, "gsimplecal") == 0);
+    assert(cfg.on_click_volume && strcmp(cfg.on_click_volume, "pavucontrol") == 0);
+    unlink(v03);
+
+    /* Reloading default config.conf clears hooks & resets show_kb_layout cleanly */
+    assert(stb_config_load_file(&cfg, "config.conf"));
+    assert(!cfg.show_kb_layout);
+    assert(cfg.on_click_wifi == NULL && cfg.on_click_volume == NULL);
 
     const char *bad = "/tmp/scrolltb_bad.conf";
     FILE *f = fopen(bad, "w");
@@ -74,7 +106,26 @@ static void test_ipc_json_parser(void) {
     assert(st.workspaces[0].index == 65535);
     assert(st.workspaces[0].columns == 65535);
     assert(st.workspaces[0].focused_column == -1);
-    printf("[PASS] scrolltb NDJSON IPC state parser & unescaping\n");
+
+    /* v0.3.0: kb_layout & focused_maximized parsing */
+    const char *kb_sample =
+        "{\"type\":\"state\",\"kb_layout\":\"br\",\"workspace_index\":0,\"workspace_count\":1,"
+        "\"focused\":{\"app_id\":\"foot\",\"title\":\"zsh\",\"floating\":false,\"sticky\":false,\"maximized\":true,\"column\":0},"
+        "\"workspaces\":[{\"index\":0,\"active\":true,\"columns\":1,\"focused_column\":0}]}";
+    assert(stb_ipc_parse_state_json(kb_sample, &st));
+    assert(strcmp(st.kb_layout, "br") == 0);
+    assert(st.focused_maximized);
+    /* Identical state returns false */
+    assert(!stb_ipc_parse_state_json(kb_sample, &st));
+    /* Changing kb_layout triggers update */
+    const char *kb_sample2 =
+        "{\"type\":\"state\",\"kb_layout\":\"us\",\"workspace_index\":0,\"workspace_count\":1,"
+        "\"focused\":{\"app_id\":\"foot\",\"title\":\"zsh\",\"floating\":false,\"sticky\":false,\"maximized\":false,\"column\":0},"
+        "\"workspaces\":[{\"index\":0,\"active\":true,\"columns\":1,\"focused_column\":0}]}";
+    assert(stb_ipc_parse_state_json(kb_sample2, &st));
+    assert(strcmp(st.kb_layout, "us") == 0);
+    assert(!st.focused_maximized);
+    printf("[PASS] scrolltb NDJSON IPC state parser, kb_layout & unescaping\n");
 }
 
 static void test_sysinfo_probes(void) {
@@ -190,6 +241,6 @@ int main(void) {
     test_ipc_json_parser();
     test_sysinfo_probes();
     test_sysinfo_safety_and_gating();
-    printf("All scrolltb v0.2.1 tests passed!\n");
+    printf("All scrolltb v0.3.0 tests passed!\n");
     return 0;
 }
