@@ -1,0 +1,13 @@
+[Unit]
+Description=wls-topbar — Wayland Simple Topbar
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/wls-topbar
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=graphical-session.target

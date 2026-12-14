@@ -2,6 +2,13 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.6.0 (2026-12-14)
+- **Output Hotplug Survival & Multi-Output Layer Surfaces:** Refactored per-output bar state into `struct stb_bar` attached to each tracked `wl_output`. `on_layer_closed` now cleanly tears down only the affected bar instead of exiting; multi-output bars spawn automatically across all outputs (or hotplugged outputs matching `-o`/`output = <name>`), pointer events route by focused `wl_surface`, and `SIGHUP` reloads all active bars.
+- **Non-Arch Font Discovery Fallback:** Expanded `REG_FONTS` / `BOLD_FONTS` with Debian/Ubuntu, Fedora, and `~/.local/share/fonts` paths plus a bounded (max depth 4) recursive `.ttf`/`.otf` scan under `/usr/share/fonts`.
+- **Suspend/Resume Clock & Telemetry Drift:** Switched internal timers to `CLOCK_BOOTTIME` and added a `CLOCK_REALTIME` `timerfd` armed with `TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET` to trigger immediate clock and sysinfo refresh on suspend/resume, NTP, or DST jumps.
+- **Physical-NIC Priority & VPN Detection:** `read_net()` now prioritizes physical NICs (`/sys/class/net/<if>/device`) over virtual interfaces (`virbr*`, `podman*`, `cni*`, `zt*`, `veth*`, `docker*`, `br-*`), separately detects active VPN interfaces (`wg*`, `tun*`, `tap*`, `tailscale*`, `ppp*`), and renders a clean VPN suffix (`Wi-Fi · VPN`, `Eth · VPN`, or `VPN`).
+- **Systemd User Unit & Restart-on-Failure:** Returns exit code `1` on Wayland disconnect or missing required globals, and ships `extra/wls-topbar.service` installed to `$(PREFIX)/lib/systemd/user/wls-topbar.service`.
+
 ## v0.5.1 (2026-12-14)
 - **MacBook Display Backlight Selection:** `scan_backlight()` now prefers the main display backlight (highest `max_brightness`, deprioritizing auxiliary devices such as `appletb_backlight` on MacBook Touch Bar) and passes `-d <device>` to `brightnessctl` on scroll.
 

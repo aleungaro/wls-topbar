@@ -282,6 +282,31 @@ static void test_sysinfo_safety_and_gating(void) {
     assert(stb_brightness_pct(48000, 96000) == 50);
     assert(stb_brightness_pct(LLONG_MAX, LLONG_MAX) == 100);
 
+    /* v0.6.0: Physical-vs-virtual NIC and VPN interface classification */
+    assert(stb_classify_net_iface(NULL, false) == STB_NET_IGNORED);
+    assert(stb_classify_net_iface("", false) == STB_NET_IGNORED);
+    assert(stb_classify_net_iface(".", false) == STB_NET_IGNORED);
+    assert(stb_classify_net_iface("lo", false) == STB_NET_IGNORED);
+    assert(stb_classify_net_iface("veth1a2b3c", false) == STB_NET_IGNORED);
+    assert(stb_classify_net_iface("docker0", false) == STB_NET_IGNORED);
+    assert(stb_classify_net_iface("br-abcdef01", false) == STB_NET_IGNORED);
+    assert(stb_classify_net_iface("virbr0", false) == STB_NET_IGNORED);
+    assert(stb_classify_net_iface("podman0", false) == STB_NET_IGNORED);
+    assert(stb_classify_net_iface("cni-podman0", false) == STB_NET_IGNORED);
+    assert(stb_classify_net_iface("zt12345678", false) == STB_NET_IGNORED);
+
+    assert(stb_classify_net_iface("wg0", false) == STB_NET_VPN);
+    assert(stb_classify_net_iface("tun0", false) == STB_NET_VPN);
+    assert(stb_classify_net_iface("tap0", false) == STB_NET_VPN);
+    assert(stb_classify_net_iface("tailscale0", false) == STB_NET_VPN);
+    assert(stb_classify_net_iface("ppp0", false) == STB_NET_VPN);
+
+    assert(stb_classify_net_iface("wlan0", true) == STB_NET_PHYSICAL);
+    assert(stb_classify_net_iface("enp0s31f6", true) == STB_NET_PHYSICAL);
+    assert(stb_classify_net_iface("eth0", true) == STB_NET_PHYSICAL);
+    assert(stb_classify_net_iface("dummy0", false) == STB_NET_VIRTUAL);
+    assert(stb_classify_net_iface("eth0", false) == STB_NET_VIRTUAL);
+
     /* Config show_* gating skips disabled /proc & /sys probes */
     struct stb_config cfg;
     stb_config_init_defaults(&cfg);
@@ -295,13 +320,13 @@ static void test_sysinfo_safety_and_gating(void) {
     stb_sysinfo_init_cfg(&gated, &cfg);
     assert(gated.last_cpu_ms == 0);
     assert(gated.ram_total_gb == 0.0);
-    assert(!gated.net_up && gated.net_iface[0] == '\0');
+    assert(!gated.net_up && !gated.vpn_up && gated.net_iface[0] == '\0');
     assert(!gated.power_scanned && gated.last_bat_ms == 0);
     assert(!gated.bri_scanned && gated.last_bri_ms == 0);
     stb_sysinfo_destroy(&gated);
     stb_config_free(&cfg);
 
-    printf("[PASS] wls-topbar CPU/battery/brightness safety guards & config show_* probe gating\n");
+    printf("[PASS] wls-topbar CPU/battery/brightness/net safety guards & config show_* probe gating\n");
 }
 
 int main(void) {
@@ -309,6 +334,6 @@ int main(void) {
     test_ipc_json_parser();
     test_sysinfo_probes();
     test_sysinfo_safety_and_gating();
-    printf("All wls-topbar v0.5.0 tests passed!\n");
+    printf("All wls-topbar v0.6.0 tests passed!\n");
     return 0;
 }

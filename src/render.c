@@ -1,12 +1,14 @@
 #include "scrolltb.h"
 
 #include <ctype.h>
+#include <dirent.h>
 #include <ft2build.h>
 #include FT_FREETYPE_H
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -188,6 +190,73 @@ static const char *find_first_font(const char *override, const char *const *cand
     return NULL;
 }
 
+static bool has_font_ext(const char *name) {
+    size_t len = strlen(name);
+    if (len < 4) return false;
+    const char *ext = name + len - 4;
+    if (ext[0] != '.') return false;
+    char c1 = (char)tolower((unsigned char)ext[1]);
+    char c2 = (char)tolower((unsigned char)ext[2]);
+    char c3 = (char)tolower((unsigned char)ext[3]);
+    return (c1 == 't' && c2 == 't' && c3 == 'f') ||
+           (c1 == 'o' && c2 == 't' && c3 == 'f');
+}
+
+static bool scan_font_dir(const char *dir_path, int depth, char *out, size_t cap) {
+    if (!dir_path || depth > 4 || !out || cap == 0) return false;
+    DIR *dir = opendir(dir_path);
+    if (!dir) return false;
+
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        char child[512];
+        int n = snprintf(child, sizeof(child), "%s/%s", dir_path, ent->d_name);
+        if (n < 0 || (size_t)n >= sizeof(child)) continue;
+
+        struct stat st;
+        if (stat(child, &st) != 0) continue;
+
+        if (S_ISREG(st.st_mode)) {
+            if (has_font_ext(ent->d_name) && access(child, R_OK) == 0) {
+                snprintf(out, cap, "%s", child);
+                closedir(dir);
+                return true;
+            }
+        } else if (S_ISDIR(st.st_mode) && depth < 4) {
+            if (scan_font_dir(child, depth + 1, out, cap)) {
+                closedir(dir);
+                return true;
+            }
+        }
+    }
+    closedir(dir);
+    return false;
+}
+
+static bool find_home_font(const char *const *rel_candidates, bool allow_scan,
+                           char *out, size_t cap) {
+    const char *home = getenv("HOME");
+    if (!home || home[0] == '\0') return false;
+
+    char base[384];
+    int bn = snprintf(base, sizeof(base), "%s/.local/share/fonts", home);
+    if (bn < 0 || (size_t)bn >= sizeof(base)) return false;
+
+    for (int i = 0; rel_candidates && rel_candidates[i]; i++) {
+        char path[512];
+        int pn = snprintf(path, sizeof(path), "%s/%s", base, rel_candidates[i]);
+        if (pn > 0 && (size_t)pn < sizeof(path) && access(path, R_OK) == 0) {
+            snprintf(out, cap, "%s", path);
+            return true;
+        }
+    }
+    if (allow_scan) {
+        return scan_font_dir(base, 0, out, cap);
+    }
+    return false;
+}
+
 static void clear_glyph_cache(struct stb_renderer *r) {
     for (int i = 0; i < GLYPH_CACHE_CAP; i++) {
         free(r->cache[i].bitmap);
@@ -225,26 +294,84 @@ struct stb_renderer *stb_renderer_create(const struct stb_config *cfg) {
     }
 
     static const char *const REG_FONTS[] = {
+        /* Arch Linux */
         "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
         "/usr/share/fonts/TTF/Inter-Regular.ttf",
         "/usr/share/fonts/inter/Inter-Regular.ttf",
         "/usr/share/fonts/noto/NotoSans-Regular.ttf",
         "/usr/share/fonts/TTF/DejaVuSans.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+        /* Debian / Ubuntu */
+        "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+        "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf",
+        /* Fedora / RHEL */
+        "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+        "/usr/share/fonts/google-noto-vf/NotoSans[wght].ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Regular.ttf",
+        "/usr/share/fonts/inter/Inter-Regular.otf",
         NULL
     };
     static const char *const BOLD_FONTS[] = {
+        /* Arch Linux */
         "/usr/share/fonts/TTF/Inter-SemiBold.ttf",
         "/usr/share/fonts/TTF/Inter-Bold.ttf",
+        "/usr/share/fonts/inter/Inter-SemiBold.ttf",
+        "/usr/share/fonts/inter/Inter-Bold.ttf",
         "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
         "/usr/share/fonts/noto/NotoSans-Bold.ttf",
         "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
         "/usr/share/fonts/Adwaita/AdwaitaSans-Regular.ttf",
+        /* Debian / Ubuntu */
+        "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf",
+        "/usr/share/fonts/truetype/inter/Inter-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        /* Fedora / RHEL */
+        "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
+        "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+        "/usr/share/fonts/liberation-sans-fonts/LiberationSans-Bold.ttf",
+        NULL
+    };
+    static const char *const HOME_REG_FONTS[] = {
+        "Inter-Regular.ttf",
+        "Inter-Regular.otf",
+        "NotoSans-Regular.ttf",
+        "DejaVuSans.ttf",
+        "LiberationSans-Regular.ttf",
+        NULL
+    };
+    static const char *const HOME_BOLD_FONTS[] = {
+        "Inter-SemiBold.ttf",
+        "Inter-Bold.ttf",
+        "NotoSans-Bold.ttf",
+        "DejaVuSans-Bold.ttf",
+        "LiberationSans-Bold.ttf",
         NULL
     };
 
+    char reg_fallback[512] = { 0 };
+    char bold_fallback[512] = { 0 };
     const char *reg_path = find_first_font(cfg ? cfg->font_path : NULL, REG_FONTS);
+    if (!reg_path && find_home_font(HOME_REG_FONTS, true, reg_fallback, sizeof(reg_fallback))) {
+        reg_path = reg_fallback;
+    }
+    if (!reg_path && scan_font_dir("/usr/share/fonts", 0, reg_fallback, sizeof(reg_fallback))) {
+        reg_path = reg_fallback;
+    }
+
     const char *bold_path = find_first_font(cfg ? cfg->font_bold_path : NULL, BOLD_FONTS);
+    if (!bold_path && find_home_font(HOME_BOLD_FONTS, false, bold_fallback, sizeof(bold_fallback))) {
+        bold_path = bold_fallback;
+    }
 
     if (!reg_path || FT_New_Face(r->ft, reg_path, 0, &r->face_reg) != 0) {
         fprintf(stderr, "[wls-topbar] failed to load font '%s'\n", reg_path ? reg_path : "(none)");
@@ -805,9 +932,19 @@ void stb_renderer_draw(struct stb_renderer *r,
         }
     }
 
-    /* 4c. Network status dot + short label */
+    /* 4c. Network status dot + short label (with VPN suffix when active) */
     if (cfg->show_net && sys) {
-        const char *nstr = !sys->net_up ? "Offline" : (sys->net_wifi ? "Wi-Fi" : "Eth");
+        const char *nstr;
+        if (sys->net_up) {
+            if (sys->net_wifi) {
+                nstr = sys->vpn_up ? "Wi-Fi \xC2\xB7 VPN" : "Wi-Fi";
+            } else {
+                nstr = sys->vpn_up ? "Eth \xC2\xB7 VPN" : "Eth";
+            }
+        } else {
+            nstr = sys->vpn_up ? "VPN" : "Offline";
+        }
+        bool online = sys->net_up || sys->vpn_up;
         int ntw = measure_text(r, nstr, false);
         int dot_w = (int)llround(10.0 * scale);
         int npad = cfg->on_click_wifi ? (int)llround(6.0 * scale) : 0;
@@ -822,12 +959,12 @@ void stb_renderer_draw(struct stb_renderer *r,
                 }
                 add_hitbox(out_hits, out_hit_count, scale, STB_HIT_NET, 0, rx, rx + total_w);
             }
-            struct stb_color dc = sys->net_up
+            struct stb_color dc = online
                 ? (struct stb_color){ 90, 224, 140, 230 }
                 : (struct stb_color){ 160, 165, 180, 140 };
             fill_circle(pixels, phys_w, phys_h, (double)(rx + npad) + 3.0 * scale, cy, 2.8 * scale, dc);
             draw_text(r, pixels, phys_w, phys_h, rx + npad + dot_w, baseline, nstr, false,
-                      sys->net_up ? cfg->fg_color : cfg->muted_color, phys_w);
+                      online ? cfg->fg_color : cfg->muted_color, phys_w);
             rx -= cfg->on_click_wifi ? (int)llround(6.0 * scale) : gap;
         }
     }

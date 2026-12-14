@@ -8,6 +8,7 @@
 
 #define STB_MAX_WORKSPACES 16
 #define STB_MAX_HITBOXES   32
+#define STB_MAX_OUTPUTS    8
 
 /* ---------- Color (0xAARRGGBB / Premultiplied helpers in render.c) ---------- */
 
@@ -121,6 +122,13 @@ enum stb_bat_state {
     STB_BAT_ON_AC,
 };
 
+enum stb_net_kind {
+    STB_NET_IGNORED = 0,
+    STB_NET_VPN,
+    STB_NET_VIRTUAL,
+    STB_NET_PHYSICAL,
+};
+
 struct stb_sysinfo {
     /* CPU delta state */
     uint64_t prev_idle;
@@ -137,6 +145,7 @@ struct stb_sysinfo {
     /* Network */
     bool net_up;
     bool net_wifi;
+    bool vpn_up;
     char net_iface[32];
 
     /* Battery & AC power */
@@ -197,6 +206,7 @@ bool stb_sysinfo_poll_volume(struct stb_sysinfo *si);
 void stb_sysinfo_adjust_volume(struct stb_sysinfo *si, int delta_pct);
 void stb_sysinfo_toggle_mute(struct stb_sysinfo *si);
 int stb_brightness_pct(long long cur, long long max_val);
+enum stb_net_kind stb_classify_net_iface(const char *ifname, bool has_device);
 bool stb_sysinfo_refresh_brightness(struct stb_sysinfo *si);
 int stb_sysinfo_bri_fd(const struct stb_sysinfo *si);
 bool stb_sysinfo_poll_brightness(struct stb_sysinfo *si);

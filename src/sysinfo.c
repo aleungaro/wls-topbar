@@ -20,6 +20,11 @@ extern char **environ;
 
 static uint64_t monotonic_ms(void) {
     struct timespec ts;
+#ifdef CLOCK_BOOTTIME
+    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) {
+        return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);
+    }
+#endif
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);
 }
@@ -112,40 +117,98 @@ static void read_mem(struct stb_sysinfo *si) {
     }
 }
 
+enum stb_net_kind stb_classify_net_iface(const char *ifname, bool has_device) {
+    if (!ifname || ifname[0] == '\0' || ifname[0] == '.' || strcmp(ifname, "lo") == 0) {
+        return STB_NET_IGNORED;
+    }
+    if (strncmp(ifname, "wg", 2) == 0 ||
+        strncmp(ifname, "tun", 3) == 0 ||
+        strncmp(ifname, "tap", 3) == 0 ||
+        strncmp(ifname, "tailscale", 9) == 0 ||
+        strncmp(ifname, "ppp", 3) == 0) {
+        return STB_NET_VPN;
+    }
+    if (strncmp(ifname, "virbr", 5) == 0 ||
+        strncmp(ifname, "podman", 6) == 0 ||
+        strncmp(ifname, "cni", 3) == 0 ||
+        strncmp(ifname, "zt", 2) == 0 ||
+        strncmp(ifname, "veth", 4) == 0 ||
+        strncmp(ifname, "docker", 6) == 0 ||
+        strncmp(ifname, "br-", 3) == 0) {
+        return STB_NET_IGNORED;
+    }
+    return has_device ? STB_NET_PHYSICAL : STB_NET_VIRTUAL;
+}
+
+static bool is_net_iface_up(const char *ifname, bool allow_unknown_carrier) {
+    char path[320];
+    snprintf(path, sizeof(path), "/sys/class/net/%s/operstate", ifname);
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    char state[32] = { 0 };
+    bool got = (fgets(state, sizeof(state), f) != NULL);
+    fclose(f);
+    if (!got) return false;
+    if (strncmp(state, "up", 2) == 0) return true;
+    if (allow_unknown_carrier && strncmp(state, "unknown", 7) == 0) {
+        char cpath[320];
+        snprintf(cpath, sizeof(cpath), "/sys/class/net/%s/carrier", ifname);
+        FILE *cf = fopen(cpath, "r");
+        if (cf) {
+            int carrier = 0;
+            bool ok = (fscanf(cf, "%d", &carrier) == 1 && carrier == 1);
+            fclose(cf);
+            return ok;
+        }
+    }
+    return false;
+}
+
 static void read_net(struct stb_sysinfo *si) {
     si->net_up = false;
     si->net_wifi = false;
+    si->vpn_up = false;
     si->net_iface[0] = '\0';
 
     DIR *dir = opendir("/sys/class/net");
     if (!dir) return;
 
+    bool found_physical = false;
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
-        if (ent->d_name[0] == '.' || strcmp(ent->d_name, "lo") == 0) continue;
-        /* Ignore virtual bridges/docker/wireguard if physical interface exists */
-        if (strncmp(ent->d_name, "veth", 4) == 0 ||
-            strncmp(ent->d_name, "docker", 6) == 0 ||
-            strncmp(ent->d_name, "br-", 3) == 0) {
+        if (ent->d_name[0] == '.') continue;
+        char devpath[320];
+        snprintf(devpath, sizeof(devpath), "/sys/class/net/%s/device", ent->d_name);
+        bool has_device = (access(devpath, F_OK) == 0);
+
+        enum stb_net_kind kind = stb_classify_net_iface(ent->d_name, has_device);
+        if (kind == STB_NET_IGNORED) continue;
+
+        if (kind == STB_NET_VPN) {
+            if (is_net_iface_up(ent->d_name, true)) {
+                si->vpn_up = true;
+            }
             continue;
         }
-        char path[320];
-        snprintf(path, sizeof(path), "/sys/class/net/%s/operstate", ent->d_name);
-        FILE *f = fopen(path, "r");
-        if (!f) continue;
-        char state[32] = { 0 };
-        if (fgets(state, sizeof(state), f)) {
-            if (strncmp(state, "up", 2) == 0) {
+
+        if (!is_net_iface_up(ent->d_name, false)) continue;
+
+        if (kind == STB_NET_PHYSICAL) {
+            if (!found_physical) {
                 si->net_up = true;
                 snprintf(si->net_iface, sizeof(si->net_iface), "%.31s", ent->d_name);
                 char wpath[336];
                 snprintf(wpath, sizeof(wpath), "/sys/class/net/%s/wireless", ent->d_name);
                 si->net_wifi = (access(wpath, F_OK) == 0);
-                fclose(f);
-                break;
+                found_physical = true;
             }
+        } else if (!si->net_up) {
+            si->net_up = true;
+            snprintf(si->net_iface, sizeof(si->net_iface), "%.31s", ent->d_name);
+            char wpath[336];
+            snprintf(wpath, sizeof(wpath), "/sys/class/net/%s/wireless", ent->d_name);
+            si->net_wifi = (access(wpath, F_OK) == 0);
         }
-        fclose(f);
     }
     closedir(dir);
 }
