@@ -36,17 +36,20 @@ static const char *DEFAULT_CONFIG_TEXT =
     "show_ram        = true\n"
     "show_net        = true\n"
     "show_volume     = true\n"
+    "show_brightness = true\n"
     "show_battery    = true\n"
     "battery_detailed = true\n"
     "show_kb_layout  = false\n"
+    "# output        = DP-1\n"
     "\n"
     "# Optional left-click shell hooks (empty = built-in click behavior)\n"
-    "# on_click_wifi    = nm-connection-editor\n"
-    "# on_click_cpu     = foot -e btop\n"
-    "# on_click_ram     = foot -e btop\n"
-    "# on_click_battery = foot -e powertop\n"
-    "# on_click_clock   = gsimplecal\n"
-    "# on_click_volume  = pavucontrol\n";
+    "# on_click_wifi       = nm-connection-editor\n"
+    "# on_click_cpu        = foot -e btop\n"
+    "# on_click_ram        = foot -e btop\n"
+    "# on_click_battery    = foot -e powertop\n"
+    "# on_click_clock      = gsimplecal\n"
+    "# on_click_volume     = pavucontrol\n"
+    "# on_click_brightness = brightnessctl set 50%\n";
 
 static char *trim(char *s) {
     while (*s && isspace((unsigned char)*s)) s++;
@@ -100,15 +103,17 @@ static bool parse_hex_color(const char *s, struct stb_color *out) {
 
 void stb_config_free(struct stb_config *cfg) {
     if (!cfg) return;
-    free(cfg->font_path);        cfg->font_path = NULL;
-    free(cfg->font_bold_path);   cfg->font_bold_path = NULL;
-    free(cfg->on_click_wifi);    cfg->on_click_wifi = NULL;
-    free(cfg->on_click_cpu);     cfg->on_click_cpu = NULL;
-    free(cfg->on_click_ram);     cfg->on_click_ram = NULL;
-    free(cfg->on_click_battery); cfg->on_click_battery = NULL;
-    free(cfg->on_click_clock);   cfg->on_click_clock = NULL;
-    free(cfg->on_click_volume);  cfg->on_click_volume = NULL;
-    free(cfg->path);             cfg->path = NULL;
+    free(cfg->font_path);           cfg->font_path = NULL;
+    free(cfg->font_bold_path);      cfg->font_bold_path = NULL;
+    free(cfg->output);              cfg->output = NULL;
+    free(cfg->on_click_wifi);       cfg->on_click_wifi = NULL;
+    free(cfg->on_click_cpu);        cfg->on_click_cpu = NULL;
+    free(cfg->on_click_ram);        cfg->on_click_ram = NULL;
+    free(cfg->on_click_battery);    cfg->on_click_battery = NULL;
+    free(cfg->on_click_clock);      cfg->on_click_clock = NULL;
+    free(cfg->on_click_volume);     cfg->on_click_volume = NULL;
+    free(cfg->on_click_brightness); cfg->on_click_brightness = NULL;
+    free(cfg->path);                cfg->path = NULL;
 }
 
 static void set_opt_str(char **dst, const char *val) {
@@ -135,6 +140,7 @@ void stb_config_init_defaults(struct stb_config *cfg) {
     cfg->show_ram         = true;
     cfg->show_net         = true;
     cfg->show_volume      = true;
+    cfg->show_brightness  = true;
     cfg->show_battery     = true;
     cfg->battery_detailed = true;
     cfg->show_kb_layout   = false;
@@ -233,12 +239,16 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
             if (!parse_bool(val, &next.show_net)) { ok = false; break; }
         } else if (streq_ci(key, "show_volume")) {
             if (!parse_bool(val, &next.show_volume)) { ok = false; break; }
+        } else if (streq_ci(key, "show_brightness")) {
+            if (!parse_bool(val, &next.show_brightness)) { ok = false; break; }
         } else if (streq_ci(key, "show_battery")) {
             if (!parse_bool(val, &next.show_battery)) { ok = false; break; }
         } else if (streq_ci(key, "battery_detailed")) {
             if (!parse_bool(val, &next.battery_detailed)) { ok = false; break; }
         } else if (streq_ci(key, "show_kb_layout")) {
             if (!parse_bool(val, &next.show_kb_layout)) { ok = false; break; }
+        } else if (streq_ci(key, "output")) {
+            set_opt_str(&next.output, streq_ci(val, "auto") ? NULL : val);
         } else if (streq_ci(key, "on_click_wifi")) {
             set_opt_str(&next.on_click_wifi, val);
         } else if (streq_ci(key, "on_click_cpu")) {
@@ -251,6 +261,8 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
             set_opt_str(&next.on_click_clock, val);
         } else if (streq_ci(key, "on_click_volume")) {
             set_opt_str(&next.on_click_volume, val);
+        } else if (streq_ci(key, "on_click_brightness")) {
+            set_opt_str(&next.on_click_brightness, val);
         } else {
             fprintf(stderr, "[scrolltb] %s:%d: unknown key '%s'\n", path, lineno, key);
             ok = false;

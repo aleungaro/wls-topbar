@@ -502,6 +502,25 @@ static void draw_battery_icon(uint32_t *px, int bw, int bh,
     }
 }
 
+static void draw_sun_icon(uint32_t *px, int bw, int bh,
+                          double cx, double cy, double sc, struct stb_color col) {
+    /* Crisp minimalist macOS-style sun: center disc + 8 radial rays */
+    fill_circle(px, bw, bh, cx, cy, 2.5 * sc, col);
+    struct stb_color ray_c = col;
+    ray_c.a = (uint8_t)((unsigned)col.a * 85u / 100u);
+    static const double cos8[8] = {
+        1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678, 0.0, 0.70710678
+    };
+    static const double sin8[8] = {
+        0.0, 0.70710678, 1.0, 0.70710678, 0.0, -0.70710678, -1.0, -0.70710678
+    };
+    double rad = 4.8 * sc;
+    double dot_r = 0.85 * sc;
+    for (int i = 0; i < 8; i++) {
+        fill_circle(px, bw, bh, cx + cos8[i] * rad, cy + sin8[i] * rad, dot_r, ray_c);
+    }
+}
+
 static struct stb_color cpu_tier_color(int tier) {
     switch (tier) {
     case 3:  return (struct stb_color){ 255, 98, 92, 255 };   /* 75-100%: coral red */
@@ -758,6 +777,30 @@ void stb_renderer_draw(struct stb_renderer *r,
             draw_text(r, pixels, phys_w, phys_h, rx + vpad, baseline, vstr, false,
                       sys->vol_muted ? cfg->muted_color : cfg->fg_color, phys_w);
             add_hitbox(out_hits, out_hit_count, scale, STB_HIT_VOLUME, 0, rx, rx + vw);
+            rx -= (int)llround(6.0 * scale);
+        }
+    }
+
+    /* 4b2. Backlight Brightness (laptops only — scroll adjusts +/-5%, click hooks/refreshes) */
+    if (cfg->show_brightness && sys && sys->has_brightness) {
+        char brstr[16];
+        snprintf(brstr, sizeof(brstr), "%d%%", sys->brightness_pct);
+        int brtw = measure_text(r, brstr, false);
+        int icon_w = (int)llround(15.0 * scale);
+        int bpad = (int)llround(6.0 * scale);
+        int total_w = icon_w + brtw + bpad * 2;
+        if (rx - total_w > min_rx) {
+            rx -= total_w;
+            int bri_hit = out_hit_count ? *out_hit_count : -1;
+            if (hover_idx >= 0 && hover_idx == bri_hit) {
+                fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y, total_w, pill_h,
+                                  pill_r, cfg->hover_color);
+            }
+            draw_sun_icon(pixels, phys_w, phys_h,
+                          (double)(rx + bpad) + 5.5 * scale, cy, scale, cfg->fg_color);
+            draw_text(r, pixels, phys_w, phys_h, rx + bpad + icon_w, baseline, brstr, false,
+                      cfg->fg_color, phys_w);
+            add_hitbox(out_hits, out_hit_count, scale, STB_HIT_BRIGHTNESS, 0, rx, rx + total_w);
             rx -= (int)llround(6.0 * scale);
         }
     }

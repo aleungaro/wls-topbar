@@ -45,7 +45,8 @@ struct shm_slot {
 struct stb_output {
     struct stb_app *app;
     struct wl_output *wl_out;
-    uint32_t name;
+    uint32_t global_name;
+    char name[64];
     int32_t scale;
 };
 
@@ -67,6 +68,8 @@ struct stb_display_snap {
     bool has_volume;
     int vol_pct;
     bool vol_muted;
+    bool has_brightness;
+    int brightness_pct;
 };
 
 struct stb_app {
@@ -77,6 +80,7 @@ struct stb_app {
     struct stb_renderer *renderer;
     const char *cfg_override;
     const char *sock_override;
+    const char *output_override;
     int tfd;
     int sfd;
     pid_t hook_pids[STB_MAX_HOOK_PIDS];
@@ -298,6 +302,10 @@ static void capture_display_snap(const struct stb_app *app, struct stb_display_s
         snap->has_volume = true;
         snap->vol_pct = app->sys.vol_pct;
         snap->vol_muted = app->sys.vol_muted;
+    }
+    if (app->config.show_brightness && app->sys.has_brightness) {
+        snap->has_brightness = true;
+        snap->brightness_pct = app->sys.brightness_pct;
     }
 }
 
@@ -583,6 +591,16 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
             stb_sysinfo_toggle_mute(&app->sys);
         }
         break;
+    case STB_HIT_BRIGHTNESS:
+        if (button == 0x110u /* BTN_LEFT */) {
+            if (app->config.on_click_brightness) {
+                spawn_shell_hook(app, app->config.on_click_brightness);
+            }
+            if (stb_sysinfo_refresh_brightness(&app->sys)) {
+                app->needs_redraw = true;
+            }
+        }
+        break;
     case STB_HIT_NET:
         if (button == 0x110u /* BTN_LEFT */ && app->config.on_click_wifi) {
             spawn_shell_hook(app, app->config.on_click_wifi);
@@ -646,6 +664,10 @@ static void handle_scroll_frame(struct stb_app *app) {
     if (idx >= 0 && idx < app->hit_count) {
         if (app->hits[idx].kind == STB_HIT_VOLUME) {
             stb_sysinfo_adjust_volume(&app->sys, dir < 0 ? 5 : -5);
+            return;
+        }
+        if (app->hits[idx].kind == STB_HIT_BRIGHTNESS) {
+            stb_sysinfo_adjust_brightness(&app->sys, dir < 0 ? 5 : -5);
             return;
         }
         if (app->hits[idx].kind == STB_HIT_WORKSPACE) {
@@ -791,11 +813,27 @@ static void on_output_scale(void *data, struct wl_output *wl_out, int32_t factor
     }
 }
 
+static void on_output_name(void *data, struct wl_output *wl_out, const char *name) {
+    struct stb_output *out = data;
+    (void)wl_out;
+    snprintf(out->name, sizeof(out->name), "%s", name ? name : "");
+}
+
+static void on_output_description(void *d, struct wl_output *o, const char *desc) {
+    (void)d; (void)o; (void)desc;
+}
+
 static const struct wl_output_listener output_listener = {
     .geometry = on_output_geometry,
     .mode = on_output_mode,
     .done = on_output_done,
     .scale = on_output_scale,
+#ifdef WL_OUTPUT_NAME_SINCE_VERSION
+    .name = on_output_name,
+#endif
+#ifdef WL_OUTPUT_DESCRIPTION_SINCE_VERSION
+    .description = on_output_description,
+#endif
 };
 
 static void on_surface_enter(void *data, struct wl_surface *surf, struct wl_output *output) {
@@ -842,16 +880,27 @@ static void on_global(void *data, struct wl_registry *reg,
         app->seat_ver = ver < 5 ? ver : 5;
         app->seat = wl_registry_bind(reg, name, &wl_seat_interface, app->seat_ver);
         wl_seat_add_listener(app->seat, &seat_listener, app);
-    } else if (strcmp(iface, wl_output_interface.name) == 0 &&
-               app->output_count < STB_MAX_OUTPUTS) {
-        uint32_t out_ver = ver < 2 ? ver : 2;
-        struct stb_output *out = &app->outputs[app->output_count++];
-        out->app = app;
-        out->name = name;
-        out->scale = 1;
-        out->wl_out = wl_registry_bind(reg, name, &wl_output_interface, out_ver);
-        if (out->wl_out) {
-            wl_output_add_listener(out->wl_out, &output_listener, out);
+    } else if (strcmp(iface, wl_output_interface.name) == 0) {
+        struct stb_output *out = NULL;
+        for (int i = 0; i < app->output_count; i++) {
+            if (!app->outputs[i].wl_out) {
+                out = &app->outputs[i];
+                break;
+            }
+        }
+        if (!out && app->output_count < STB_MAX_OUTPUTS) {
+            out = &app->outputs[app->output_count++];
+        }
+        if (out) {
+            uint32_t out_ver = ver < 4 ? ver : 4;
+            out->app = app;
+            out->global_name = name;
+            out->name[0] = '\0';
+            out->scale = 1;
+            out->wl_out = wl_registry_bind(reg, name, &wl_output_interface, out_ver);
+            if (out->wl_out) {
+                wl_output_add_listener(out->wl_out, &output_listener, out);
+            }
         }
     } else if (strcmp(iface, zwlr_layer_shell_v1_interface.name) == 0) {
         app->layer_shell = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface,
@@ -867,12 +916,13 @@ static void on_global_remove(void *data, struct wl_registry *r, uint32_t name) {
     struct stb_app *app = data;
     (void)r;
     for (int i = 0; i < app->output_count; i++) {
-        if (app->outputs[i].name == name && app->outputs[i].wl_out) {
+        if (app->outputs[i].global_name == name && app->outputs[i].wl_out) {
             if (app->cur_output == app->outputs[i].wl_out) {
                 app->cur_output = NULL;
             }
             wl_output_destroy(app->outputs[i].wl_out);
             app->outputs[i].wl_out = NULL;
+            app->outputs[i].name[0] = '\0';
             break;
         }
     }
@@ -888,14 +938,17 @@ static const struct wl_registry_listener reg_listener = {
 int main(int argc, char **argv) {
     const char *cfg_path = NULL;
     const char *sock_path = NULL;
+    const char *out_override = NULL;
 
     for (int i = 1; i < argc; i++) {
         if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
             cfg_path = argv[++i];
         } else if ((strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--socket") == 0) && i + 1 < argc) {
             sock_path = argv[++i];
+        } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
+            out_override = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            fprintf(stderr, "Usage: scrolltb [-c <config.conf>] [-s <scrollwm.sock>]\n");
+            fprintf(stderr, "Usage: scrolltb [-c <config.conf>] [-s <scrollwm.sock>] [-o <output>]\n");
             return 0;
         }
     }
@@ -914,6 +967,7 @@ int main(int argc, char **argv) {
     app.ipc_retry_ms = 2000u;
     app.cfg_override = cfg_path;
     app.sock_override = sock_path;
+    app.output_override = out_override;
 
     {
         sigset_t sig_mask;
@@ -958,16 +1012,43 @@ int main(int argc, char **argv) {
     app.registry = wl_display_get_registry(app.display);
     wl_registry_add_listener(app.registry, &reg_listener, &app);
     wl_display_roundtrip(app.display);
+    if (app.output_count > 0) {
+        /* Second roundtrip ensures wl_output.name and wl_output.scale events are delivered */
+        wl_display_roundtrip(app.display);
+    }
 
     if (!app.compositor || !app.shm || !app.layer_shell) {
         fprintf(stderr, "[scrolltb] compositor missing wl_compositor, wl_shm, or zwlr_layer_shell_v1\n");
         goto cleanup;
     }
 
+    struct wl_output *target_wl_out = NULL;
+    const char *target_out_name = (app.output_override && app.output_override[0] != '\0')
+        ? app.output_override : app.config.output;
+    if (target_out_name && target_out_name[0] != '\0') {
+        for (int i = 0; i < app.output_count; i++) {
+            if (app.outputs[i].wl_out && app.outputs[i].name[0] != '\0' &&
+                strcmp(app.outputs[i].name, target_out_name) == 0) {
+                target_wl_out = app.outputs[i].wl_out;
+                app.cur_output = target_wl_out;
+                if (!app.has_fscale && app.outputs[i].scale >= 1) {
+                    app.scale = (double)app.outputs[i].scale;
+                }
+                break;
+            }
+        }
+        if (target_wl_out) {
+            fprintf(stderr, "[scrolltb] targeting output '%s'\n", target_out_name);
+        } else {
+            fprintf(stderr, "[scrolltb] output '%s' not found, falling back to default output\n",
+                    target_out_name);
+        }
+    }
+
     app.surface = wl_compositor_create_surface(app.compositor);
     wl_surface_add_listener(app.surface, &surface_listener, &app);
     app.layer_surface = zwlr_layer_shell_v1_get_layer_surface(
-        app.layer_shell, app.surface, NULL,
+        app.layer_shell, app.surface, target_wl_out,
         ZWLR_LAYER_SHELL_V1_LAYER_TOP, "scrolltb");
     zwlr_layer_surface_v1_set_anchor(
         app.layer_surface,
@@ -1015,7 +1096,7 @@ int main(int argc, char **argv) {
         }
         wl_display_flush(app.display);
 
-        struct pollfd pfds[5];
+        struct pollfd pfds[6];
         nfds_t nfds = 0;
         nfds_t idx_wl = nfds++;
         pfds[idx_wl] = (struct pollfd){ .fd = wl_fd, .events = POLLIN };
@@ -1039,6 +1120,12 @@ int main(int argc, char **argv) {
         if (vol_fd >= 0) {
             idx_vol = nfds++;
             pfds[idx_vol] = (struct pollfd){ .fd = vol_fd, .events = POLLIN };
+        }
+        nfds_t idx_bri = (nfds_t)-1;
+        int bri_fd = stb_sysinfo_bri_fd(&app.sys);
+        if (bri_fd >= 0) {
+            idx_bri = nfds++;
+            pfds[idx_bri] = (struct pollfd){ .fd = bri_fd, .events = POLLIN };
         }
 
         int pr = poll(pfds, nfds, -1);
@@ -1068,6 +1155,12 @@ int main(int argc, char **argv) {
 
         if (idx_vol != (nfds_t)-1 && (pfds[idx_vol].revents & (POLLIN | POLLHUP | POLLERR))) {
             if (stb_sysinfo_poll_volume(&app.sys)) {
+                app.needs_redraw = true;
+            }
+        }
+
+        if (idx_bri != (nfds_t)-1 && (pfds[idx_bri].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (stb_sysinfo_poll_brightness(&app.sys)) {
                 app.needs_redraw = true;
             }
         }
@@ -1106,6 +1199,9 @@ int main(int argc, char **argv) {
                 uint64_t now_ms = monotonic_ms();
                 reap_hook_pids(&app);
                 if (stb_sysinfo_poll_volume(&app.sys)) {
+                    app.needs_redraw = true;
+                }
+                if (stb_sysinfo_poll_brightness(&app.sys)) {
                     app.needs_redraw = true;
                 }
                 if (now_ms - app.last_sys_update_ms >= 1900u) {

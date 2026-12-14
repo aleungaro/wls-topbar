@@ -55,6 +55,16 @@ double stb_clamp_bat_watts(double watts) {
     return watts;
 }
 
+int stb_brightness_pct(long long cur, long long max_val) {
+    if (max_val <= 0) return -1;
+    if (cur <= 0) return 0;
+    if (cur >= max_val) return 100;
+    int pct = (int)(((double)cur * 100.0) / (double)max_val + 0.5);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    return pct;
+}
+
 static void read_cpu(struct stb_sysinfo *si) {
     FILE *f = fopen("/proc/stat", "r");
     if (!f) return;
@@ -347,6 +357,238 @@ void stb_format_battery(const struct stb_sysinfo *si, bool detailed, char *buf, 
     }
 }
 
+static bool read_backlight_ll(const char *dev, const char *attr, long long *out) {
+    char path[320];
+    snprintf(path, sizeof(path), "/sys/class/backlight/%s/%s", dev, attr);
+    FILE *f = fopen(path, "r");
+    if (!f) return false;
+    long long v = 0;
+    bool ok = (fscanf(f, "%lld", &v) == 1);
+    fclose(f);
+    if (ok) *out = v;
+    return ok;
+}
+
+static void scan_backlight(struct stb_sysinfo *si) {
+    si->bri_name[0] = '\0';
+    si->bri_scanned = true;
+
+    DIR *dir = opendir("/sys/class/backlight");
+    if (!dir) return;
+
+    struct dirent *ent;
+    while ((ent = readdir(dir)) != NULL) {
+        if (ent->d_name[0] == '.') continue;
+        long long cur = 0, max_v = 0;
+        if (read_backlight_ll(ent->d_name, "brightness", &cur) &&
+            read_backlight_ll(ent->d_name, "max_brightness", &max_v) &&
+            max_v > 0) {
+            snprintf(si->bri_name, sizeof(si->bri_name), "%.127s", ent->d_name);
+            break;
+        }
+    }
+    closedir(dir);
+}
+
+static bool read_brightness(struct stb_sysinfo *si) {
+    bool old_has = si->has_brightness;
+    int old_pct = si->brightness_pct;
+
+    if (!si->bri_scanned) {
+        scan_backlight(si);
+    }
+
+    long long cur = 0, max_v = 0;
+    bool ok = false;
+    if (si->bri_name[0] != '\0') {
+        ok = read_backlight_ll(si->bri_name, "brightness", &cur) &&
+             read_backlight_ll(si->bri_name, "max_brightness", &max_v) &&
+             max_v > 0;
+        if (!ok) {
+            /* Device disappeared or read error: re-scan once */
+            scan_backlight(si);
+            if (si->bri_name[0] != '\0') {
+                ok = read_backlight_ll(si->bri_name, "brightness", &cur) &&
+                     read_backlight_ll(si->bri_name, "max_brightness", &max_v) &&
+                     max_v > 0;
+            }
+        }
+    }
+
+    int pct = ok ? stb_brightness_pct(cur, max_v) : -1;
+    if (pct < 0) {
+        si->has_brightness = false;
+        si->brightness_pct = 0;
+    } else {
+        si->has_brightness = true;
+        si->brightness_pct = pct;
+    }
+
+    return (si->has_brightness != old_has) ||
+           (si->has_brightness && si->brightness_pct != old_pct);
+}
+
+bool stb_sysinfo_refresh_brightness(struct stb_sysinfo *si) {
+    if (!si) return false;
+    uint64_t now = monotonic_ms();
+    si->last_bri_ms = now > 0 ? now : 1u;
+    return read_brightness(si);
+}
+
+static bool spawn_brightnessctl(struct stb_sysinfo *si, char *const argv[]) {
+    if (!si || si->bri_pid > 0) return false;
+
+    int pfd[2];
+    if (pipe(pfd) != 0) return false;
+
+    (void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
+    (void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+    int fl = fcntl(pfd[0], F_GETFL, 0);
+    if (fl >= 0) (void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
+
+    int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+
+    posix_spawn_file_actions_t fa;
+    if (posix_spawn_file_actions_init(&fa) != 0) {
+        if (devnull >= 0) close(devnull);
+        close(pfd[0]);
+        close(pfd[1]);
+        return false;
+    }
+
+    if (devnull >= 0) {
+        (void)posix_spawn_file_actions_adddup2(&fa, devnull, STDIN_FILENO);
+        (void)posix_spawn_file_actions_adddup2(&fa, devnull, STDERR_FILENO);
+    }
+    (void)posix_spawn_file_actions_adddup2(&fa, pfd[1], STDOUT_FILENO);
+    (void)posix_spawn_file_actions_addclose(&fa, pfd[0]);
+    (void)posix_spawn_file_actions_addclose(&fa, pfd[1]);
+    if (devnull >= 0) {
+        (void)posix_spawn_file_actions_addclose(&fa, devnull);
+    }
+
+    posix_spawnattr_t attr;
+    bool has_attr = (posix_spawnattr_init(&attr) == 0);
+    if (has_attr) {
+        sigset_t sigdef, sigempty;
+        sigemptyset(&sigdef);
+        sigaddset(&sigdef, SIGPIPE);
+        sigemptyset(&sigempty);
+        (void)posix_spawnattr_setsigdefault(&attr, &sigdef);
+        (void)posix_spawnattr_setsigmask(&attr, &sigempty);
+        (void)posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
+    }
+
+    pid_t pid = -1;
+    int rc = posix_spawnp(&pid, "brightnessctl", &fa, has_attr ? &attr : NULL, argv, environ);
+    if (has_attr) posix_spawnattr_destroy(&attr);
+    posix_spawn_file_actions_destroy(&fa);
+    close(pfd[1]);
+    if (devnull >= 0) close(devnull);
+
+    if (rc != 0 || pid <= 0) {
+        close(pfd[0]);
+        return false;
+    }
+
+    si->bri_fd = pfd[0];
+    si->bri_pid = pid;
+    si->bri_deadline_ms = monotonic_ms() + STB_WPCTL_TIMEOUT_MS;
+    return true;
+}
+
+static void drain_bri_pipe(struct stb_sysinfo *si) {
+    if (si->bri_fd < 0) return;
+    for (;;) {
+        char tmp[128];
+        ssize_t n = read(si->bri_fd, tmp, sizeof(tmp));
+        if (n > 0) {
+            continue;
+        } else if (n == 0) {
+            close(si->bri_fd);
+            si->bri_fd = -1;
+            break;
+        } else {
+            if (errno == EINTR) continue;
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            close(si->bri_fd);
+            si->bri_fd = -1;
+            break;
+        }
+    }
+}
+
+int stb_sysinfo_bri_fd(const struct stb_sysinfo *si) {
+    return si ? si->bri_fd : -1;
+}
+
+bool stb_sysinfo_poll_brightness(struct stb_sysinfo *si) {
+    if (!si) return false;
+    bool changed = false;
+
+    if (si->bri_fd >= 0) {
+        drain_bri_pipe(si);
+    }
+
+    if (si->bri_pid > 0) {
+        int status = 0;
+        pid_t r = waitpid(si->bri_pid, &status, WNOHANG);
+        if (r == si->bri_pid || (r < 0 && errno == ECHILD)) {
+            if (si->bri_fd >= 0) {
+                drain_bri_pipe(si);
+                if (si->bri_fd >= 0) {
+                    close(si->bri_fd);
+                    si->bri_fd = -1;
+                }
+            }
+            si->bri_pid = -1;
+            si->bri_deadline_ms = 0;
+
+            changed = stb_sysinfo_refresh_brightness(si);
+
+            if (si->bri_pending_delta != 0) {
+                int delta = si->bri_pending_delta;
+                si->bri_pending_delta = 0;
+                stb_sysinfo_adjust_brightness(si, delta);
+            }
+        } else if (r == 0 && si->bri_deadline_ms > 0 && monotonic_ms() >= si->bri_deadline_ms) {
+            (void)kill(si->bri_pid, SIGKILL);
+            if (si->bri_fd >= 0) {
+                close(si->bri_fd);
+                si->bri_fd = -1;
+            }
+            si->bri_deadline_ms = 0;
+            si->bri_pending_delta = 0;
+            pid_t r2 = waitpid(si->bri_pid, &status, WNOHANG);
+            if (r2 == si->bri_pid || (r2 < 0 && errno == ECHILD)) {
+                si->bri_pid = -1;
+            }
+        }
+    }
+
+    return changed;
+}
+
+void stb_sysinfo_adjust_brightness(struct stb_sysinfo *si, int delta_pct) {
+    if (!si || delta_pct == 0) return;
+    if (si->bri_pid > 0) {
+        si->bri_pending_delta += delta_pct;
+        if (si->bri_pending_delta > 50) si->bri_pending_delta = 50;
+        if (si->bri_pending_delta < -50) si->bri_pending_delta = -50;
+        return;
+    }
+    int amt = delta_pct > 0 ? delta_pct : -delta_pct;
+    if (amt > 100) amt = 100;
+    char arg[24];
+    if (delta_pct > 0) {
+        snprintf(arg, sizeof(arg), "+%d%%", amt);
+    } else {
+        snprintf(arg, sizeof(arg), "%d%%-", amt);
+    }
+    char *argv[] = { "brightnessctl", "set", arg, NULL };
+    (void)spawn_brightnessctl(si, argv);
+}
+
 static bool parse_wpctl_output(struct stb_sysinfo *si, const char *buf) {
     double v = 0.0;
     if (sscanf(buf, "Volume: %lf", &v) != 1) return false;
@@ -457,6 +699,8 @@ void stb_sysinfo_init_cfg(struct stb_sysinfo *si, const struct stb_config *cfg) 
     memset(si, 0, sizeof(*si));
     si->vol_fd = -1;
     si->vol_pid = -1;
+    si->bri_fd = -1;
+    si->bri_pid = -1;
     si->bat_minutes = -1;
     stb_sysinfo_update(si, cfg, true, false);
 }
@@ -477,6 +721,15 @@ void stb_sysinfo_destroy(struct stb_sysinfo *si) {
         si->vol_pid = -1;
     }
     si->vol_op = STB_VOL_IDLE;
+    if (si->bri_fd >= 0) {
+        close(si->bri_fd);
+        si->bri_fd = -1;
+    }
+    if (si->bri_pid > 0) {
+        (void)kill(si->bri_pid, SIGKILL);
+        (void)waitpid(si->bri_pid, NULL, WNOHANG);
+        si->bri_pid = -1;
+    }
 }
 
 void stb_sysinfo_probe_volume_async(struct stb_sysinfo *si) {
@@ -563,6 +816,7 @@ void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,
     bool show_ram = !cfg || cfg->show_ram;
     bool show_net = !cfg || cfg->show_net;
     bool show_bat = !cfg || cfg->show_battery;
+    bool show_bri = !cfg || cfg->show_brightness;
     bool show_vol = !cfg || cfg->show_volume;
     int cpu_interval_sec = cfg ? cfg->cpu_interval : 5;
 
@@ -584,6 +838,12 @@ void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,
         if (force || si->last_bat_ms == 0 || now - si->last_bat_ms >= 15000u) {
             read_battery(si);
             si->last_bat_ms = now > 0 ? now : 1u;
+        }
+    }
+    if (show_bri) {
+        if (force || si->last_bri_ms == 0 || now - si->last_bri_ms >= 15000u) {
+            (void)read_brightness(si);
+            si->last_bri_ms = now > 0 ? now : 1u;
         }
     }
     if (probe_volume && show_vol) {

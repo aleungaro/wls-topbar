@@ -17,38 +17,61 @@ static void test_config_parser(void) {
     assert(cfg.bg_color.r == 0x12 && cfg.bg_color.a == 0xE8);
     assert(cfg.accent_color.r == 0x7F && cfg.accent_color.g == 0xC8);
     assert(cfg.show_title && cfg.show_workspaces && cfg.show_cpu && cfg.show_ram);
+    assert(cfg.show_brightness);
     assert(!cfg.show_kb_layout);
+    assert(cfg.output == NULL);
     assert(cfg.on_click_wifi == NULL && cfg.on_click_cpu == NULL &&
            cfg.on_click_ram == NULL && cfg.on_click_battery == NULL &&
-           cfg.on_click_clock == NULL && cfg.on_click_volume == NULL);
+           cfg.on_click_clock == NULL && cfg.on_click_volume == NULL &&
+           cfg.on_click_brightness == NULL);
 
-    /* v0.3.0: show_kb_layout & on_click_* hooks + transactional reload */
-    const char *v03 = "/tmp/scrolltb_v03.conf";
-    FILE *fv = fopen(v03, "w");
+    /* v0.3.0 & v0.4.0: show_kb_layout, show_brightness, output & on_click_* hooks + transactional reload */
+    const char *v04 = "/tmp/scrolltb_v04.conf";
+    FILE *fv = fopen(v04, "w");
     assert(fv);
     fprintf(fv,
             "show_kb_layout = true\n"
+            "show_brightness = false\n"
+            "output = DP-1\n"
             "on_click_wifi = nm-connection-editor\n"
             "on_click_cpu = foot -e btop\n"
             "on_click_ram = foot -e htop\n"
             "on_click_battery = foot -e powertop\n"
             "on_click_clock = gsimplecal\n"
-            "on_click_volume = pavucontrol\n");
+            "on_click_volume = pavucontrol\n"
+            "on_click_brightness = brightnessctl set 50%%\n");
     fclose(fv);
-    assert(stb_config_load_file(&cfg, v03));
+    assert(stb_config_load_file(&cfg, v04));
     assert(cfg.show_kb_layout);
+    assert(!cfg.show_brightness);
+    assert(cfg.output && strcmp(cfg.output, "DP-1") == 0);
     assert(cfg.on_click_wifi && strcmp(cfg.on_click_wifi, "nm-connection-editor") == 0);
     assert(cfg.on_click_cpu && strcmp(cfg.on_click_cpu, "foot -e btop") == 0);
     assert(cfg.on_click_ram && strcmp(cfg.on_click_ram, "foot -e htop") == 0);
     assert(cfg.on_click_battery && strcmp(cfg.on_click_battery, "foot -e powertop") == 0);
     assert(cfg.on_click_clock && strcmp(cfg.on_click_clock, "gsimplecal") == 0);
     assert(cfg.on_click_volume && strcmp(cfg.on_click_volume, "pavucontrol") == 0);
-    unlink(v03);
+    assert(cfg.on_click_brightness && strcmp(cfg.on_click_brightness, "brightnessctl set 50%") == 0);
+    unlink(v04);
+
+    /* output = auto clears target output cleanly */
+    const char *v04_auto = "/tmp/scrolltb_v04_auto.conf";
+    FILE *fa = fopen(v04_auto, "w");
+    assert(fa);
+    fprintf(fa, "output = auto\n");
+    fclose(fa);
+    assert(stb_config_load_file(&cfg, v04_auto));
+    assert(cfg.output == NULL);
+    assert(cfg.show_brightness);
+    unlink(v04_auto);
 
     /* Reloading default config.conf clears hooks & resets show_kb_layout cleanly */
     assert(stb_config_load_file(&cfg, "config.conf"));
     assert(!cfg.show_kb_layout);
-    assert(cfg.on_click_wifi == NULL && cfg.on_click_volume == NULL);
+    assert(cfg.show_brightness);
+    assert(cfg.output == NULL);
+    assert(cfg.on_click_wifi == NULL && cfg.on_click_volume == NULL &&
+           cfg.on_click_brightness == NULL);
 
     const char *bad = "/tmp/scrolltb_bad.conf";
     FILE *f = fopen(bad, "w");
@@ -216,6 +239,21 @@ static void test_sysinfo_safety_and_gating(void) {
     stb_format_battery(&mock, true, buf, sizeof(buf));
     assert(strcmp(buf, "50% 1h30m") == 0);
 
+    /* Brightness percentage calculation & clamping (v0.4.0) */
+    assert(stb_brightness_pct(50, 0) == -1);
+    assert(stb_brightness_pct(0, 0) == -1);
+    assert(stb_brightness_pct(50, -100) == -1);
+    assert(stb_brightness_pct(-10, 100) == 0);
+    assert(stb_brightness_pct(0, 100) == 0);
+    assert(stb_brightness_pct(150, 100) == 100);
+    assert(stb_brightness_pct(100, 100) == 100);
+    assert(stb_brightness_pct(50, 100) == 50);
+    assert(stb_brightness_pct(75, 100) == 75);
+    assert(stb_brightness_pct(1, 3) == 33);
+    assert(stb_brightness_pct(2, 3) == 67);
+    assert(stb_brightness_pct(48000, 96000) == 50);
+    assert(stb_brightness_pct(LLONG_MAX, LLONG_MAX) == 100);
+
     /* Config show_* gating skips disabled /proc & /sys probes */
     struct stb_config cfg;
     stb_config_init_defaults(&cfg);
@@ -223,6 +261,7 @@ static void test_sysinfo_safety_and_gating(void) {
     cfg.show_ram = false;
     cfg.show_net = false;
     cfg.show_battery = false;
+    cfg.show_brightness = false;
     cfg.show_volume = false;
     struct stb_sysinfo gated;
     stb_sysinfo_init_cfg(&gated, &cfg);
@@ -230,10 +269,11 @@ static void test_sysinfo_safety_and_gating(void) {
     assert(gated.ram_total_gb == 0.0);
     assert(!gated.net_up && gated.net_iface[0] == '\0');
     assert(!gated.power_scanned && gated.last_bat_ms == 0);
+    assert(!gated.bri_scanned && gated.last_bri_ms == 0);
     stb_sysinfo_destroy(&gated);
     stb_config_free(&cfg);
 
-    printf("[PASS] scrolltb CPU/battery safety guards & config show_* probe gating\n");
+    printf("[PASS] scrolltb CPU/battery/brightness safety guards & config show_* probe gating\n");
 }
 
 int main(void) {
@@ -241,6 +281,6 @@ int main(void) {
     test_ipc_json_parser();
     test_sysinfo_probes();
     test_sysinfo_safety_and_gating();
-    printf("All scrolltb v0.3.0 tests passed!\n");
+    printf("All scrolltb v0.4.0 tests passed!\n");
     return 0;
 }

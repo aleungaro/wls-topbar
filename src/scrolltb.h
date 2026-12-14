@@ -39,9 +39,12 @@ struct stb_config {
     bool show_ram;
     bool show_net;
     bool show_volume;
+    bool show_brightness;
     bool show_battery;
     bool battery_detailed;  /* Show ETA + Watts alongside % (default true) */
     bool show_kb_layout;    /* Show scrollwm kb_layout pill (default false) */
+
+    char *output;           /* Optional target wl_output name (NULL = default) */
 
     char *on_click_wifi;
     char *on_click_cpu;
@@ -49,6 +52,7 @@ struct stb_config {
     char *on_click_battery;
     char *on_click_clock;
     char *on_click_volume;
+    char *on_click_brightness;
 
     char *path;
 };
@@ -162,6 +166,18 @@ struct stb_sysinfo {
     bool vol_refresh_pending;
     int vol_pending_delta;
     bool vol_pending_mute;
+
+    /* Backlight brightness (/sys/class/backlight + async brightnessctl) */
+    bool has_brightness;
+    int brightness_pct; /* 0..100 */
+    uint64_t last_bri_ms;
+    bool bri_scanned;
+    char bri_name[128];
+
+    int bri_fd;
+    pid_t bri_pid;
+    uint64_t bri_deadline_ms;
+    int bri_pending_delta;
 };
 
 void stb_sysinfo_init(struct stb_sysinfo *si);
@@ -180,6 +196,11 @@ int stb_sysinfo_vol_fd(const struct stb_sysinfo *si);
 bool stb_sysinfo_poll_volume(struct stb_sysinfo *si);
 void stb_sysinfo_adjust_volume(struct stb_sysinfo *si, int delta_pct);
 void stb_sysinfo_toggle_mute(struct stb_sysinfo *si);
+int stb_brightness_pct(long long cur, long long max_val);
+bool stb_sysinfo_refresh_brightness(struct stb_sysinfo *si);
+int stb_sysinfo_bri_fd(const struct stb_sysinfo *si);
+bool stb_sysinfo_poll_brightness(struct stb_sysinfo *si);
+void stb_sysinfo_adjust_brightness(struct stb_sysinfo *si, int delta_pct);
 
 /* ---------- Interactive Bar Hitboxes ---------- */
 
@@ -190,6 +211,7 @@ enum stb_hit_kind {
     STB_HIT_WORKSPACE,
     STB_HIT_CLOCK,
     STB_HIT_VOLUME,
+    STB_HIT_BRIGHTNESS,
     STB_HIT_NET,
     STB_HIT_RAM,
     STB_HIT_CPU,
