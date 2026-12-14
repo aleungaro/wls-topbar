@@ -1,6 +1,6 @@
-# wls-topbar
+# wls-topbar — Wayland Simple Topbar
 
-A minimal, macOS-inspired Wayland top bar written in **C11** (**v0.5.0**) — designed as the sister project to [wls-wm](https://github.com/aleungaro/wls-wm) and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
+**Wayland Simple Topbar**: a minimal, macOS-inspired Wayland top bar written in **C11** (**v0.5.0**) — part of the **Wayland Simple (`wls`)** suite alongside [wls-wm](https://github.com/aleungaro/wls-wm) (Wayland Simple Window Manager) and [wls-term](https://github.com/aleungaro/wls-term) (Wayland Simple Terminal), and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
 
 [Changelog](CHANGELOG.md) · [Man Page](extra/wls-topbar.1) · [License](LICENSE)
 
