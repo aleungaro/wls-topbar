@@ -13,6 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/signalfd.h>
 #include <sys/timerfd.h>
 #include <time.h>
 #include <unistd.h>
@@ -70,6 +71,7 @@ struct stb_app {
     struct stb_renderer *renderer;
     const char *sock_override;
     int tfd;
+    int sfd;
 
     /* Wayland client globals & objects */
     struct wl_display *display;
@@ -138,9 +140,10 @@ static uint64_t monotonic_ms(void) {
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);
 }
 
-static void update_timerfd(int tfd, bool show_seconds) {
+static void update_timerfd(int tfd, bool show_seconds, int cpu_interval) {
     if (tfd < 0) return;
-    time_t sec = show_seconds ? 1 : 2;
+    int idle_sec = cpu_interval >= 1 ? cpu_interval : 5;
+    time_t sec = show_seconds ? 1 : (time_t)idle_sec;
     struct itimerspec its = {
         .it_value = { .tv_sec = sec, .tv_nsec = 0 },
         .it_interval = { .tv_sec = sec, .tv_nsec = 0 },
@@ -170,7 +173,8 @@ static void capture_display_snap(const struct stb_app *app, struct stb_display_s
         snap->bat_pct = app->sys.bat_pct;
         snap->bat_state = app->sys.bat_state;
         snap->bat_minutes = app->bat_detailed ? app->sys.bat_minutes : -1;
-        snap->bat_watts_int = app->bat_detailed ? (int)llround(app->sys.bat_watts) : 0;
+        snap->bat_watts_int = app->bat_detailed
+            ? (int)llround(stb_clamp_bat_watts(app->sys.bat_watts)) : 0;
     }
     if (app->config.show_volume && app->sys.has_volume) {
         snap->has_volume = true;
@@ -307,6 +311,7 @@ static void render_and_commit(struct stb_app *app) {
     }
 
     double sc = app->scale > 0.0 ? app->scale : 1.0;
+    if (sc > 4.0) sc = 4.0;
     int phys_w;
     int phys_h;
     double draw_scale;
@@ -445,7 +450,7 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
     case STB_HIT_CLOCK:
         if (button == 0x110u /* BTN_LEFT */) {
             app->show_seconds = !app->show_seconds;
-            update_timerfd(app->tfd, app->show_seconds);
+            update_timerfd(app->tfd, app->show_seconds, app->config.cpu_interval);
             app->needs_redraw = true;
         }
         break;
@@ -577,8 +582,14 @@ static void on_layer_configure(void *data, struct zwlr_layer_surface_v1 *ls,
                                uint32_t serial, uint32_t w, uint32_t h) {
     struct stb_app *app = data;
     zwlr_layer_surface_v1_ack_configure(ls, serial);
-    if (w > 0) app->logical_w = (int)w;
-    if (h > 0) app->logical_h = (int)h;
+    if (w > 0) {
+        if (w > 16384u) w = 16384u;
+        app->logical_w = (int)w;
+    }
+    if (h > 0) {
+        if (h > 512u) h = 512u;
+        app->logical_h = (int)h;
+    }
     app->configured = true;
     app->needs_redraw = true;
 }
@@ -626,6 +637,7 @@ static void on_output_done(void *d, struct wl_output *o) { (void)d; (void)o; }
 static void on_output_scale(void *data, struct wl_output *wl_out, int32_t factor) {
     struct stb_output *out = data;
     if (factor < 1) factor = 1;
+    if (factor > 4) factor = 4;
     out->scale = factor;
     if (!out->app->has_fscale &&
         (out->app->cur_output == NULL || out->app->cur_output == wl_out)) {
@@ -756,8 +768,18 @@ int main(int argc, char **argv) {
     app.scale = 1.0;
     app.hover_idx = -1;
     app.tfd = -1;
+    app.sfd = -1;
     app.ipc_retry_ms = 2000u;
     app.sock_override = sock_path;
+
+    {
+        sigset_t usr1_mask;
+        sigemptyset(&usr1_mask);
+        sigaddset(&usr1_mask, SIGUSR1);
+        if (sigprocmask(SIG_BLOCK, &usr1_mask, NULL) == 0) {
+            app.sfd = signalfd(-1, &usr1_mask, SFD_NONBLOCK | SFD_CLOEXEC);
+        }
+    }
 
     stb_config_load_auto(&app.config, cfg_path);
     app.logical_h = app.config.height;
@@ -766,11 +788,12 @@ int main(int argc, char **argv) {
 
     app.renderer = stb_renderer_create(&app.config);
     if (!app.renderer) {
+        if (app.sfd >= 0) close(app.sfd);
         stb_config_free(&app.config);
         return 1;
     }
 
-    stb_sysinfo_init(&app.sys);
+    stb_sysinfo_init_cfg(&app.sys, &app.config);
     stb_ipc_init(&app.ipc);
     if (!stb_ipc_connect(&app.ipc, app.sock_override)) {
         app.ipc_next_retry_ms = monotonic_ms() + app.ipc_retry_ms;
@@ -780,6 +803,7 @@ int main(int argc, char **argv) {
     app.display = wl_display_connect(NULL);
     if (!app.display) {
         fprintf(stderr, "[scrolltb] failed to connect to Wayland display\n");
+        if (app.sfd >= 0) close(app.sfd);
         stb_sysinfo_destroy(&app.sys);
         stb_ipc_disconnect(&app.ipc);
         stb_renderer_destroy(app.renderer);
@@ -831,9 +855,9 @@ int main(int argc, char **argv) {
         stb_sysinfo_probe_volume_async(&app.sys);
     }
 
-    /* Timerfd: 1s when show_seconds is enabled, 2s otherwise */
+    /* Timerfd: 1s when show_seconds is enabled, cpu_interval (default 5s) otherwise */
     app.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-    update_timerfd(app.tfd, app.show_seconds);
+    update_timerfd(app.tfd, app.show_seconds, app.config.cpu_interval);
 
     int wl_fd = wl_display_get_fd(app.display);
 
@@ -847,7 +871,7 @@ int main(int argc, char **argv) {
         }
         wl_display_flush(app.display);
 
-        struct pollfd pfds[4];
+        struct pollfd pfds[5];
         nfds_t nfds = 0;
         nfds_t idx_wl = nfds++;
         pfds[idx_wl] = (struct pollfd){ .fd = wl_fd, .events = POLLIN };
@@ -855,6 +879,11 @@ int main(int argc, char **argv) {
         if (app.tfd >= 0) {
             idx_tfd = nfds++;
             pfds[idx_tfd] = (struct pollfd){ .fd = app.tfd, .events = POLLIN };
+        }
+        nfds_t idx_sfd = (nfds_t)-1;
+        if (app.sfd >= 0) {
+            idx_sfd = nfds++;
+            pfds[idx_sfd] = (struct pollfd){ .fd = app.sfd, .events = POLLIN };
         }
         nfds_t idx_ipc = (nfds_t)-1;
         if (app.ipc.fd >= 0) {
@@ -899,6 +928,29 @@ int main(int argc, char **argv) {
             }
         }
 
+        if (idx_sfd != (nfds_t)-1 && (pfds[idx_sfd].revents & POLLIN)) {
+            struct signalfd_siginfo ssi;
+            bool got_usr1 = false;
+            while (read(app.sfd, &ssi, sizeof(ssi)) == (ssize_t)sizeof(ssi)) {
+                if (ssi.ssi_signo == SIGUSR1) {
+                    got_usr1 = true;
+                }
+            }
+            if (got_usr1) {
+                uint64_t now_ms = monotonic_ms();
+                app.last_sys_update_ms = now_ms;
+                stb_sysinfo_update(&app.sys, &app.config, true, app.config.show_volume);
+                if (app.config.show_volume) {
+                    app.last_vol_probe_ms = now_ms;
+                }
+                struct stb_display_snap cur_snap;
+                capture_display_snap(&app, &cur_snap);
+                if (memcmp(&cur_snap, &app.last_snap, sizeof(cur_snap)) != 0) {
+                    app.needs_redraw = true;
+                }
+            }
+        }
+
         if (idx_tfd != (nfds_t)-1 && (pfds[idx_tfd].revents & POLLIN)) {
             uint64_t exp = 0;
             if (read(app.tfd, &exp, sizeof(exp)) > 0) {
@@ -908,9 +960,9 @@ int main(int argc, char **argv) {
                 }
                 if (now_ms - app.last_sys_update_ms >= 1900u) {
                     app.last_sys_update_ms = now_ms;
-                    stb_sysinfo_update(&app.sys, app.config.cpu_interval, false);
+                    stb_sysinfo_update(&app.sys, &app.config, false, false);
                 }
-                if (app.config.show_volume && now_ms - app.last_vol_probe_ms >= 10000u) {
+                if (app.config.show_volume && now_ms - app.last_vol_probe_ms >= 60000u) {
                     app.last_vol_probe_ms = now_ms;
                     stb_sysinfo_probe_volume_async(&app.sys);
                 }
@@ -938,9 +990,9 @@ int main(int argc, char **argv) {
         }
     }
 
-    if (app.tfd >= 0) close(app.tfd);
-
 cleanup:
+    if (app.tfd >= 0) close(app.tfd);
+    if (app.sfd >= 0) close(app.sfd);
     if (app.frame_cb) wl_callback_destroy(app.frame_cb);
     for (int i = 0; i < STB_SHM_BUFS; i++) destroy_shm_slot(&app.slots[i]);
     for (int i = 0; i < app.output_count; i++) {

@@ -1,6 +1,8 @@
 #include "scrolltb.h"
 
 #include <assert.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -117,10 +119,77 @@ static void test_sysinfo_probes(void) {
            si.ram_used_gb, si.ram_total_gb, si.net_up ? "up" : "off", live_bat);
 }
 
+static void test_sysinfo_safety_and_gating(void) {
+    /* CPU delta unsigned-underflow guard (di > dt) */
+    assert(stb_cpu_pct_delta(0, 0, 50, 100) == -1);
+    assert(stb_cpu_pct_delta(100, 1000, 150, 1000) == -1);
+    assert(stb_cpu_pct_delta(100, 1000, 250, 1100) == 0);   /* di=150 > dt=100 -> clamped to 0% */
+    assert(stb_cpu_pct_delta(100, 1000, 150, 1100) == 50);  /* di=50, dt=100 -> 50% */
+    assert(stb_cpu_pct_delta(100, 1000, 100, 1100) == 100); /* di=0, dt=100 -> 100% */
+    assert(stb_cpu_pct_delta(200, 1000, 100, 1100) == 100); /* idle_all < prev_idle -> di=0 -> 100% */
+
+    /* Battery LLONG_MIN guard before llabs() */
+    long long abs_out = 123;
+    assert(!stb_safe_llabs(LLONG_MIN, &abs_out));
+    assert(abs_out == 123);
+    assert(stb_safe_llabs(-5000000LL, &abs_out) && abs_out == 5000000LL);
+    assert(stb_safe_llabs(0LL, &abs_out) && abs_out == 0LL);
+    assert(stb_safe_llabs(LLONG_MAX, &abs_out) && abs_out == LLONG_MAX);
+
+    /* Battery watts clamping to [0.0, 1000.0] */
+    assert(stb_clamp_bat_watts(-10.0) == 0.0);
+    assert(stb_clamp_bat_watts(NAN) == 0.0);
+    assert(stb_clamp_bat_watts(INFINITY) == 0.0);
+    assert(stb_clamp_bat_watts(-INFINITY) == 0.0);
+    assert(stb_clamp_bat_watts(17.5) == 17.5);
+    assert(stb_clamp_bat_watts(1000.0) == 1000.0);
+    assert(stb_clamp_bat_watts(1e30) == 1000.0);
+
+    /* stb_format_battery handles extreme/NaN bat_watts without UB */
+    struct stb_sysinfo mock;
+    memset(&mock, 0, sizeof(mock));
+    mock.has_battery = true;
+    mock.bat_pct = 50;
+    mock.bat_state = STB_BAT_DISCHARGING;
+    mock.bat_minutes = 90;
+    mock.bat_watts = 1e30;
+    char buf[40];
+    stb_format_battery(&mock, true, buf, sizeof(buf));
+    assert(strcmp(buf, "50% 1h30m 1000W") == 0);
+
+    mock.bat_watts = NAN;
+    stb_format_battery(&mock, true, buf, sizeof(buf));
+    assert(strcmp(buf, "50% 1h30m") == 0);
+
+    mock.bat_watts = -25.0;
+    stb_format_battery(&mock, true, buf, sizeof(buf));
+    assert(strcmp(buf, "50% 1h30m") == 0);
+
+    /* Config show_* gating skips disabled /proc & /sys probes */
+    struct stb_config cfg;
+    stb_config_init_defaults(&cfg);
+    cfg.show_cpu = false;
+    cfg.show_ram = false;
+    cfg.show_net = false;
+    cfg.show_battery = false;
+    cfg.show_volume = false;
+    struct stb_sysinfo gated;
+    stb_sysinfo_init_cfg(&gated, &cfg);
+    assert(gated.last_cpu_ms == 0);
+    assert(gated.ram_total_gb == 0.0);
+    assert(!gated.net_up && gated.net_iface[0] == '\0');
+    assert(!gated.power_scanned && gated.last_bat_ms == 0);
+    stb_sysinfo_destroy(&gated);
+    stb_config_free(&cfg);
+
+    printf("[PASS] scrolltb CPU/battery safety guards & config show_* probe gating\n");
+}
+
 int main(void) {
     test_config_parser();
     test_ipc_json_parser();
     test_sysinfo_probes();
-    printf("All scrolltb v0.1 tests passed!\n");
+    test_sysinfo_safety_and_gating();
+    printf("All scrolltb v0.2.1 tests passed!\n");
     return 0;
 }

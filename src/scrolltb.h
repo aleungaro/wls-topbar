@@ -135,6 +135,9 @@ struct stb_sysinfo {
     int bat_minutes;    /* Minutes to empty or full, -1 if unavailable */
     double bat_watts;   /* Current draw/charge rate in W, 0.0 if unavailable */
     uint64_t last_bat_ms;
+    bool power_scanned;
+    char bat_name[128];
+    char mains_name[128];
 
     /* Volume (async wpctl via posix_spawnp + non-blocking pipe) */
     bool has_volume;
@@ -153,9 +156,15 @@ struct stb_sysinfo {
 };
 
 void stb_sysinfo_init(struct stb_sysinfo *si);
+void stb_sysinfo_init_cfg(struct stb_sysinfo *si, const struct stb_config *cfg);
 void stb_sysinfo_destroy(struct stb_sysinfo *si);
-void stb_sysinfo_update(struct stb_sysinfo *si, int cpu_interval_sec, bool probe_volume);
+void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,
+                        bool force, bool probe_volume);
 int stb_cpu_tier(int pct);
+int stb_cpu_pct_delta(uint64_t prev_idle, uint64_t prev_total,
+                      uint64_t idle_all, uint64_t total);
+bool stb_safe_llabs(long long v, long long *out);
+double stb_clamp_bat_watts(double watts);
 void stb_format_battery(const struct stb_sysinfo *si, bool detailed, char *buf, size_t cap);
 void stb_sysinfo_probe_volume_async(struct stb_sysinfo *si);
 int stb_sysinfo_vol_fd(const struct stb_sysinfo *si);

@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #define GLYPH_CACHE_CAP 512
+#define GLYPH_PROBE_LEN 4u
 
 struct cached_glyph {
     uint32_t codepoint;
@@ -31,6 +32,7 @@ struct stb_renderer {
     int cur_px_size;
     int ascender;
     int descender;
+    uint32_t evict_cursor;
     struct cached_glyph cache[GLYPH_CACHE_CAP];
 };
 
@@ -43,14 +45,9 @@ static inline uint32_t pack_premul(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     return ((uint32_t)a << 24) | (pr << 16) | (pg << 8) | pb;
 }
 
-static inline void blend_pixel(uint32_t *dst, struct stb_color col, uint8_t cov) {
-    uint32_t sa = ((uint32_t)col.a * (uint32_t)cov + 127u) / 255u;
+static inline void blend_premul(uint32_t *dst, uint32_t sa,
+                                uint32_t sr, uint32_t sg, uint32_t sb) {
     if (sa == 0) return;
-
-    uint32_t sr = ((uint32_t)col.r * sa + 127u) / 255u;
-    uint32_t sg = ((uint32_t)col.g * sa + 127u) / 255u;
-    uint32_t sb = ((uint32_t)col.b * sa + 127u) / 255u;
-
     if (sa == 255u) {
         *dst = (255u << 24) | (sr << 16) | (sg << 8) | sb;
         return;
@@ -75,16 +72,45 @@ static inline void blend_pixel(uint32_t *dst, struct stb_color col, uint8_t cov)
     *dst = (oa << 24) | (or_ << 16) | (og << 8) | ob;
 }
 
+static inline void blend_pixel(uint32_t *dst, struct stb_color col, uint8_t cov) {
+    uint32_t sa = ((uint32_t)col.a * (uint32_t)cov + 127u) / 255u;
+    if (sa == 0) return;
+
+    uint32_t sr = ((uint32_t)col.r * sa + 127u) / 255u;
+    uint32_t sg = ((uint32_t)col.g * sa + 127u) / 255u;
+    uint32_t sb = ((uint32_t)col.b * sa + 127u) / 255u;
+
+    blend_premul(dst, sa, sr, sg, sb);
+}
+
 static void fill_rect(uint32_t *px, int bw, int bh,
                       int x, int y, int w, int h, struct stb_color col) {
+    if (col.a == 0) return;
     int x0 = x < 0 ? 0 : x;
     int y0 = y < 0 ? 0 : y;
     int x1 = x + w > bw ? bw : x + w;
     int y1 = y + h > bh ? bh : y + h;
+
+    uint32_t sa = col.a;
+    uint32_t sr = ((uint32_t)col.r * sa + 127u) / 255u;
+    uint32_t sg = ((uint32_t)col.g * sa + 127u) / 255u;
+    uint32_t sb = ((uint32_t)col.b * sa + 127u) / 255u;
+
+    if (sa == 255u) {
+        uint32_t packed = (255u << 24) | (sr << 16) | (sg << 8) | sb;
+        for (int py = y0; py < y1; py++) {
+            uint32_t *row = px + py * bw;
+            for (int px_i = x0; px_i < x1; px_i++) {
+                row[px_i] = packed;
+            }
+        }
+        return;
+    }
+
     for (int py = y0; py < y1; py++) {
         uint32_t *row = px + py * bw;
         for (int px_i = x0; px_i < x1; px_i++) {
-            blend_pixel(&row[px_i], col, 255);
+            blend_premul(&row[px_i], sa, sr, sg, sb);
         }
     }
 }
@@ -110,25 +136,35 @@ static void fill_rounded_rect(uint32_t *px, int bw, int bh,
     if (x1 > bw) x1 = bw;
     if (y1 > bh) y1 = bh;
 
+    uint32_t full_sa = col.a;
+    uint32_t full_sr = ((uint32_t)col.r * full_sa + 127u) / 255u;
+    uint32_t full_sg = ((uint32_t)col.g * full_sa + 127u) / 255u;
+    uint32_t full_sb = ((uint32_t)col.b * full_sa + 127u) / 255u;
+
     for (int py = y0; py < y1; py++) {
         double dy = fabs(((double)py + 0.5) - cy) - (hh - r);
+        if (dy >= r + 0.75) continue;
         uint32_t *row = px + py * bw;
         for (int pxi = x0; pxi < x1; pxi++) {
             double dx = fabs(((double)pxi + 0.5) - cx) - (hw - r);
-            double ox = dx > 0.0 ? dx : 0.0;
-            double oy = dy > 0.0 ? dy : 0.0;
-            double inside = (dx > dy ? dx : dy);
-            if (inside > 0.0) inside = 0.0;
-            double dist = sqrt(ox * ox + oy * oy) + inside - r;
+            double dist;
+            if (dx <= 0.0 && dy <= 0.0) {
+                dist = (dx > dy ? dx : dy) - r;
+            } else if (dx <= 0.0) {
+                dist = dy - r;
+            } else if (dy <= 0.0) {
+                dist = dx - r;
+            } else {
+                dist = sqrt(dx * dx + dy * dy) - r;
+            }
             if (dist >= 0.75) continue;
-            uint8_t cov;
             if (dist <= -0.75) {
-                cov = 255;
+                blend_premul(&row[pxi], full_sa, full_sr, full_sg, full_sb);
             } else {
                 double t = (0.75 - dist) / 1.5;
-                cov = (uint8_t)(t * 255.0 + 0.5);
+                uint8_t cov = (uint8_t)(t * 255.0 + 0.5);
+                blend_pixel(&row[pxi], col, cov);
             }
-            blend_pixel(&row[pxi], col, cov);
         }
     }
 }
@@ -263,10 +299,24 @@ static uint32_t utf8_next(const char **sp) {
 
 static const struct cached_glyph *get_glyph(struct stb_renderer *r, uint32_t cp, bool bold) {
     uint32_t h = (cp * 2654435761u) ^ (bold ? 0x9E3779B9u : 0u);
-    uint32_t slot = (h >> 23) & (GLYPH_CACHE_CAP - 1u);
-    struct cached_glyph *g = &r->cache[slot];
-    if (g->valid && g->codepoint == cp && g->bold == bold) {
-        return g;
+    uint32_t base = (h >> 23) & (GLYPH_CACHE_CAP - 1u);
+    struct cached_glyph *empty = NULL;
+
+    for (uint32_t i = 0; i < GLYPH_PROBE_LEN; i++) {
+        struct cached_glyph *cand = &r->cache[(base + i) & (GLYPH_CACHE_CAP - 1u)];
+        if (cand->valid) {
+            if (cand->codepoint == cp && cand->bold == bold) {
+                return cand;
+            }
+        } else if (!empty) {
+            empty = cand;
+        }
+    }
+
+    struct cached_glyph *g = empty;
+    if (!g) {
+        uint32_t victim = (r->evict_cursor++) & (GLYPH_PROBE_LEN - 1u);
+        g = &r->cache[(base + victim) & (GLYPH_CACHE_CAP - 1u)];
     }
 
     FT_Face face = (bold && r->face_bold) ? r->face_bold : r->face_reg;

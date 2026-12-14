@@ -3,6 +3,8 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <math.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -29,6 +31,30 @@ int stb_cpu_tier(int pct) {
     return 0;
 }
 
+int stb_cpu_pct_delta(uint64_t prev_idle, uint64_t prev_total,
+                      uint64_t idle_all, uint64_t total) {
+    if (prev_total == 0 || total <= prev_total) return -1;
+    uint64_t dt = total - prev_total;
+    uint64_t di = idle_all >= prev_idle ? (idle_all - prev_idle) : 0;
+    if (di > dt) di = dt;
+    int pct = (int)(((dt - di) * 100ULL + dt / 2ULL) / dt);
+    if (pct < 0) pct = 0;
+    if (pct > 100) pct = 100;
+    return pct;
+}
+
+bool stb_safe_llabs(long long v, long long *out) {
+    if (v == LLONG_MIN || !out) return false;
+    *out = llabs(v);
+    return true;
+}
+
+double stb_clamp_bat_watts(double watts) {
+    if (!isfinite(watts) || watts < 0.0) return 0.0;
+    if (watts > 1000.0) return 1000.0;
+    return watts;
+}
+
 static void read_cpu(struct stb_sysinfo *si) {
     FILE *f = fopen("/proc/stat", "r");
     if (!f) return;
@@ -43,12 +69,8 @@ static void read_cpu(struct stb_sysinfo *si) {
     uint64_t idle_all = idle + iowait;
     uint64_t total = user + nice + sys + idle_all + irq + softirq + steal;
 
-    if (si->prev_total > 0 && total > si->prev_total) {
-        uint64_t dt = total - si->prev_total;
-        uint64_t di = idle_all >= si->prev_idle ? (idle_all - si->prev_idle) : 0;
-        int pct = (int)(((dt - di) * 100ULL + dt / 2ULL) / dt);
-        if (pct < 0) pct = 0;
-        if (pct > 100) pct = 100;
+    int pct = stb_cpu_pct_delta(si->prev_idle, si->prev_total, idle_all, total);
+    if (pct >= 0) {
         si->cpu_pct = pct;
         si->cpu_tier = stb_cpu_tier(pct);
     }
@@ -146,18 +168,15 @@ static bool read_sysfs_str(const char *dir, const char *attr, char *buf, size_t 
     return ok;
 }
 
-static void read_battery(struct stb_sysinfo *si) {
-    si->has_battery = false;
-    si->ac_online = false;
-    si->bat_charging = false;
-    si->bat_state = STB_BAT_DISCHARGING;
-    si->bat_minutes = -1;
-    si->bat_watts = 0.0;
+static void scan_power_supply(struct stb_sysinfo *si) {
+    si->bat_name[0] = '\0';
+    si->mains_name[0] = '\0';
+    si->power_scanned = true;
 
     DIR *dir = opendir("/sys/class/power_supply");
     if (!dir) return;
 
-    char bat_name[128] = { 0 };
+    bool mains_online_found = false;
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         if (ent->d_name[0] == '.') continue;
@@ -166,19 +185,65 @@ static void read_battery(struct stb_sysinfo *si) {
 
         if (strcmp(type, "Mains") == 0) {
             long long on = 0;
-            if (read_sysfs_ll(ent->d_name, "online", &on) && on == 1) {
-                si->ac_online = true;
+            bool is_on = (read_sysfs_ll(ent->d_name, "online", &on) && on == 1);
+            if (si->mains_name[0] == '\0' || (is_on && !mains_online_found)) {
+                snprintf(si->mains_name, sizeof(si->mains_name), "%.127s", ent->d_name);
+                mains_online_found = is_on;
             }
-        } else if (strcmp(type, "Battery") == 0 && bat_name[0] == '\0') {
-            snprintf(bat_name, sizeof(bat_name), "%.127s", ent->d_name);
+        } else if (strcmp(type, "Battery") == 0 && si->bat_name[0] == '\0') {
+            snprintf(si->bat_name, sizeof(si->bat_name), "%.127s", ent->d_name);
         }
     }
     closedir(dir);
+}
 
-    if (bat_name[0] == '\0') return;
+static void read_battery(struct stb_sysinfo *si) {
+    si->has_battery = false;
+    si->ac_online = false;
+    si->bat_charging = false;
+    si->bat_state = STB_BAT_DISCHARGING;
+    si->bat_minutes = -1;
+    si->bat_watts = 0.0;
+
+    if (!si->power_scanned) {
+        scan_power_supply(si);
+    }
 
     long long cap = 0;
-    if (!read_sysfs_ll(bat_name, "capacity", &cap)) return;
+    bool have_cap = false;
+    bool need_rescan = false;
+
+    if (si->mains_name[0] != '\0') {
+        long long on = 0;
+        if (read_sysfs_ll(si->mains_name, "online", &on)) {
+            si->ac_online = (on == 1);
+        } else {
+            need_rescan = true;
+        }
+    }
+    if (si->bat_name[0] != '\0') {
+        have_cap = read_sysfs_ll(si->bat_name, "capacity", &cap);
+        if (!have_cap) {
+            need_rescan = true;
+        }
+    }
+
+    if (need_rescan) {
+        scan_power_supply(si);
+        si->ac_online = false;
+        if (si->mains_name[0] != '\0') {
+            long long on = 0;
+            if (read_sysfs_ll(si->mains_name, "online", &on) && on == 1) {
+                si->ac_online = true;
+            }
+        }
+        have_cap = (si->bat_name[0] != '\0') &&
+                   read_sysfs_ll(si->bat_name, "capacity", &cap);
+    }
+
+    if (si->bat_name[0] == '\0' || !have_cap) return;
+
+    const char *bat_name = si->bat_name;
     if (cap < 0) cap = 0;
     if (cap > 100) cap = 100;
     si->has_battery = true;
@@ -203,14 +268,14 @@ static void read_battery(struct stb_sysinfo *si) {
                        read_sysfs_ll(bat_name, "energy_full", &en_full) &&
                        read_sysfs_ll(bat_name, "power_now", &pwr_now);
     if (have_energy) {
-        long long rate = llabs(pwr_now);
-        if (rate > 100000LL) { /* > 0.1 W */
-            si->bat_watts = (double)rate / 1000000.0;
+        long long rate = 0;
+        if (stb_safe_llabs(pwr_now, &rate) && rate > 100000LL) { /* > 0.1 W */
+            si->bat_watts = stb_clamp_bat_watts((double)rate / 1000000.0);
             double mins = -1.0;
             if (si->bat_state == STB_BAT_DISCHARGING && en_now >= 0) {
                 mins = ((double)en_now * 60.0) / (double)rate;
-            } else if (si->bat_state == STB_BAT_CHARGING && en_full > en_now) {
-                mins = ((double)(en_full - en_now) * 60.0) / (double)rate;
+            } else if (si->bat_state == STB_BAT_CHARGING && en_full > en_now && en_now >= 0) {
+                mins = (((double)en_full - (double)en_now) * 60.0) / (double)rate;
             }
             if (mins >= 0.0 && mins <= 99.0 * 60.0) {
                 si->bat_minutes = (int)(mins + 0.5);
@@ -224,16 +289,17 @@ static void read_battery(struct stb_sysinfo *si) {
                        read_sysfs_ll(bat_name, "charge_full", &ch_full) &&
                        read_sysfs_ll(bat_name, "current_now", &cur_now);
     if (have_charge) {
-        long long rate = llabs(cur_now);
-        if (rate > 10000LL) {
+        long long rate = 0;
+        if (stb_safe_llabs(cur_now, &rate) && rate > 10000LL) {
             if (read_sysfs_ll(bat_name, "voltage_now", &volt_now) && volt_now > 0) {
-                si->bat_watts = ((double)rate / 1000000.0) * ((double)volt_now / 1000000.0);
+                double w = ((double)rate / 1000000.0) * ((double)volt_now / 1000000.0);
+                si->bat_watts = stb_clamp_bat_watts(w);
             }
             double mins = -1.0;
             if (si->bat_state == STB_BAT_DISCHARGING && ch_now >= 0) {
                 mins = ((double)ch_now * 60.0) / (double)rate;
-            } else if (si->bat_state == STB_BAT_CHARGING && ch_full > ch_now) {
-                mins = ((double)(ch_full - ch_now) * 60.0) / (double)rate;
+            } else if (si->bat_state == STB_BAT_CHARGING && ch_full > ch_now && ch_now >= 0) {
+                mins = (((double)ch_full - (double)ch_now) * 60.0) / (double)rate;
             }
             if (mins >= 0.0 && mins <= 99.0 * 60.0) {
                 si->bat_minutes = (int)(mins + 0.5);
@@ -269,7 +335,7 @@ void stb_format_battery(const struct stb_sysinfo *si, bool detailed, char *buf, 
         }
     }
 
-    int watts = (int)(si->bat_watts + 0.5);
+    int watts = (int)(stb_clamp_bat_watts(si->bat_watts) + 0.5);
     if (eta[0] != '\0' && watts > 0) {
         snprintf(buf, cap, "%s%d%% %s %dW", prefix, si->bat_pct, eta, watts);
     } else if (eta[0] != '\0') {
@@ -330,11 +396,13 @@ static bool spawn_wpctl(struct stb_sysinfo *si, char *const argv[], enum stb_vol
     posix_spawnattr_t attr;
     bool has_attr = (posix_spawnattr_init(&attr) == 0);
     if (has_attr) {
-        sigset_t sigdef;
+        sigset_t sigdef, sigempty;
         sigemptyset(&sigdef);
         sigaddset(&sigdef, SIGPIPE);
+        sigemptyset(&sigempty);
         (void)posix_spawnattr_setsigdefault(&attr, &sigdef);
-        (void)posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF);
+        (void)posix_spawnattr_setsigmask(&attr, &sigempty);
+        (void)posix_spawnattr_setflags(&attr, POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK);
     }
 
     pid_t pid = -1;
@@ -385,12 +453,16 @@ static void drain_vol_pipe(struct stb_sysinfo *si) {
     }
 }
 
-void stb_sysinfo_init(struct stb_sysinfo *si) {
+void stb_sysinfo_init_cfg(struct stb_sysinfo *si, const struct stb_config *cfg) {
     memset(si, 0, sizeof(*si));
     si->vol_fd = -1;
     si->vol_pid = -1;
     si->bat_minutes = -1;
-    stb_sysinfo_update(si, 0, false);
+    stb_sysinfo_update(si, cfg, true, false);
+}
+
+void stb_sysinfo_init(struct stb_sysinfo *si) {
+    stb_sysinfo_init_cfg(si, NULL);
 }
 
 void stb_sysinfo_destroy(struct stb_sysinfo *si) {
@@ -483,21 +555,38 @@ bool stb_sysinfo_poll_volume(struct stb_sysinfo *si) {
     return changed;
 }
 
-void stb_sysinfo_update(struct stb_sysinfo *si, int cpu_interval_sec, bool probe_volume) {
+void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,
+                        bool force, bool probe_volume) {
     if (!si) return;
     uint64_t now = monotonic_ms();
-    uint64_t cpu_ms = cpu_interval_sec > 0 ? (uint64_t)cpu_interval_sec * 1000u : 0u;
-    if (si->last_cpu_ms == 0 || cpu_ms == 0 || now - si->last_cpu_ms >= cpu_ms) {
-        read_cpu(si);
-        si->last_cpu_ms = now > 0 ? now : 1u;
+    bool show_cpu = !cfg || cfg->show_cpu;
+    bool show_ram = !cfg || cfg->show_ram;
+    bool show_net = !cfg || cfg->show_net;
+    bool show_bat = !cfg || cfg->show_battery;
+    bool show_vol = !cfg || cfg->show_volume;
+    int cpu_interval_sec = cfg ? cfg->cpu_interval : 5;
+
+    if (show_cpu) {
+        uint64_t cpu_ms = cpu_interval_sec > 0 ? (uint64_t)cpu_interval_sec * 1000u : 0u;
+        uint64_t cpu_thresh = cpu_ms > 200u ? (cpu_ms - 200u) : cpu_ms;
+        if (force || si->last_cpu_ms == 0 || cpu_thresh == 0 || now - si->last_cpu_ms >= cpu_thresh) {
+            read_cpu(si);
+            si->last_cpu_ms = now > 0 ? now : 1u;
+        }
     }
-    read_mem(si);
-    read_net(si);
-    if (si->last_bat_ms == 0 || now - si->last_bat_ms >= 15000u) {
-        read_battery(si);
-        si->last_bat_ms = now > 0 ? now : 1u;
+    if (show_ram) {
+        read_mem(si);
     }
-    if (probe_volume) {
+    if (show_net) {
+        read_net(si);
+    }
+    if (show_bat) {
+        if (force || si->last_bat_ms == 0 || now - si->last_bat_ms >= 15000u) {
+            read_battery(si);
+            si->last_bat_ms = now > 0 ? now : 1u;
+        }
+    }
+    if (probe_volume && show_vol) {
         stb_sysinfo_probe_volume_async(si);
     }
 }
