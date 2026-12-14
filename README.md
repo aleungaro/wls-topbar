@@ -1,18 +1,20 @@
 # scrolltb
 
-A minimal, macOS-inspired Wayland top bar written in **C11** — designed as the sister project to [scrollwm](../scrollwm) and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
+A minimal, macOS-inspired Wayland top bar written in **C11** (**v0.4.0**) — designed as the sister project to [scrollwm](../scrollwm) and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
 
 ## Key Features
 
-- **2 runtime libraries only** — `libwayland-client` and `libfreetype` (+ `libc`/`libm`). Zero GTK, Cairo, Pango, Fontconfig, GLib, or DBus (~217 KB binary, <5 MB RSS).
+- **Strict 2-library runtime ceiling** — links only `wayland-client` and `freetype2` (+ `libc`/`libm`). Zero GTK, Cairo, Pango, Fontconfig, GLib, or DBus (~217 KB binary, <5 MB RSS).
 - **macOS Top Bar Aesthetic** — calm 30 px dark translucent strip with a 1 px hairline border, analytical anti-aliased hover capsules, and FreeType glyph caching at native fractional HiDPI scale (`wp_fractional_scale_v1` + `wp_viewporter`).
-- **Live `scrollwm` IPC Integration** — subscribes to `$SCROLLWM_SOCKET` (event-driven NDJSON stream, 0% idle polling) for the bold active app name, ellipsized window title, clickable workspace pills with strip column dots, and PiP/Float badges.
-- **Event-Driven Native Linux Probes** — reads CPU, RAM, network, and battery directly from `/proc` and `/sys` with zero background shell forks; interactive volume control via `wpctl` on startup and user interaction only.
+- **Live `scrollwm` IPC Integration** — subscribes to `$SCROLLWM_SOCKET` (event-driven NDJSON stream, 0% idle polling) for the bold active app name, ellipsized window title, clickable workspace pills with strip column dots, `PiP`/`Float`/`Max` mode badges, and an optional `kb_layout` pill (`show_kb_layout`).
+- **Native Linux & MacBook Sysfs Probes** — reads a 4-bar CPU micro-meter (`cpu_interval`), RAM, network, MacBook/Linux sysfs battery (AC state, ETA, and Watts via `battery_detailed`), and `/sys/class/backlight/*` brightness (`show_brightness`, auto-hidden on desktops) directly from `/proc` and `/sys` with zero background shell forks. Volume (`wpctl`) and backlight (`brightnessctl`) adjustments run asynchronously on demand.
+- **Signals, Hooks & Multi-Output** — `SIGUSR1` instant volume/sysinfo refresh, `SIGHUP` live config hot-reload, optional `on_click_*` shell hooks, and per-output targeting via `-o`/`--output <name>` or `output = <name>`.
 
 ## Dependencies
 
 **Build tools:** `gcc`, `make`, `pkgconf`, `wayland-scanner`  
-**Runtime libraries:** `wayland`, `freetype2` (plus optional `wireplumber` / `wpctl` for volume controls)
+**Runtime libraries (2-lib ceiling):** `wayland` (`wayland-client`), `freetype2`  
+**Optional CLI helpers:** `wireplumber` (`wpctl` for volume controls), `brightnessctl` (for backlight scroll controls)
 
 Arch Linux:
 ```bash
@@ -41,6 +43,7 @@ Because `scrollwm` exports `$WAYLAND_DISPLAY` and `$SCROLLWM_SOCKET`, `scrolltb`
 ./build/scrolltb                     # Uses ~/.config/scrolltb/config.conf (auto-created on first run)
 ./build/scrolltb -c ./config.conf    # Explicit config file
 ./build/scrolltb -s /path/to.sock    # Explicit scrollwm IPC socket
+./build/scrolltb -o DP-1             # Target a specific Wayland output (--output <name>)
 ```
 
 ## Interactions
@@ -51,8 +54,19 @@ Because `scrollwm` exports `$WAYLAND_DISPLAY` and `$SCROLLWM_SOCKET`, `scrolltb`
 | Active App Name | Left-click: center column · Middle-click: close focused window |
 | Workspace Pills | Left-click: focus workspace · Scroll: switch workspace up / down |
 | Bar Background | Scroll: focus left / right column |
-| Center Clock | Left-click: toggle seconds display |
-| Volume | Scroll: ±5% volume · Left / Middle-click: toggle mute |
+| Center Clock | Left-click: toggle seconds display (or `on_click_clock`) |
+| CPU (4-bar micro-meter) | Left-click: toggle numeric `%` readout (or `on_click_cpu`) |
+| RAM / Network | Left-click: run `on_click_ram` / `on_click_wifi` if configured |
+| Battery (AC / ETA / W) | Left-click: toggle compact `%` vs detailed ETA + Watts (or `on_click_battery`) |
+| Brightness (`/sys/class/backlight/*`) | Scroll: ±5% via `brightnessctl` · Left-click: refresh (and run `on_click_brightness` if set); auto-hidden on desktops |
+| Volume | Scroll: ±5% via `wpctl` · Left / Middle-click: toggle mute (Left-click runs `on_click_volume` if set) |
+
+## Signals
+
+```bash
+pkill -USR1 scrolltb    # Instant volume & sysinfo refresh (e.g. from volume/brightness keybinds)
+pkill -HUP scrolltb     # Hot-reload config.conf live (keeps previous config on error)
+```
 
 ## Configuration
 
@@ -61,4 +75,7 @@ Lookup order:
 2. `$SCROLLTB_CONFIG`
 3. `$XDG_CONFIG_HOME/scrolltb/config.conf` (defaults to `~/.config/scrolltb/config.conf`, auto-created on first run)
 
-See [`config.conf`](config.conf) for all options (`height`, `font`, `font_bold`, `font_size`, colors, `clock_format`, and gadget toggles).
+Key options in [`config.conf`](config.conf):
+- **Appearance & layout:** `height`, `font`, `font_bold`, `font_size`, colors, `clock_format`, `clock_seconds`, `output` (overridden by `-o`/`--output <name>`)
+- **Gadgets & badges:** `show_title`, `show_workspaces`, `show_cpu`, `cpu_interval` (seconds, default `5`), `show_ram`, `show_net`, `show_volume`, `show_brightness`, `show_battery`, `battery_detailed` (default `true`), `show_kb_layout` (default `false`)
+- **Optional left-click shell hooks:** `on_click_wifi`, `on_click_cpu`, `on_click_ram`, `on_click_battery`, `on_click_clock`, `on_click_volume`, `on_click_brightness` (when empty, built-in click behavior applies)
