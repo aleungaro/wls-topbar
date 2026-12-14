@@ -9,11 +9,11 @@
 #include <unistd.h>
 
 static const char *DEFAULT_CONFIG_TEXT =
-    "# scrolltb configuration (v0.1 — macOS-inspired top bar for scrollwm & Wayland)\n"
+    "# wls-topbar configuration (v0.5.0 — macOS-inspired top bar for wls-wm & Wayland)\n"
     "# Lookup order:\n"
     "#   1. --config <path> (or -c <path>)\n"
-    "#   2. $SCROLLTB_CONFIG\n"
-    "#   3. $XDG_CONFIG_HOME/scrolltb/config.conf (default: ~/.config/scrolltb/config.conf)\n"
+    "#   2. $WLS_TOPBAR_CONFIG (fallback: $SCROLLTB_CONFIG)\n"
+    "#   3. $XDG_CONFIG_HOME/wls-topbar/config.conf (default: ~/.config/wls-topbar/config.conf)\n"
     "\n"
     "height          = 30\n"
     "font_size       = 13\n"
@@ -185,7 +185,7 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
 
         char *eq = strchr(s, '=');
         if (!eq) {
-            fprintf(stderr, "[scrolltb] %s:%d: expected 'key = value'\n", path, lineno);
+            fprintf(stderr, "[wls-topbar] %s:%d: expected 'key = value'\n", path, lineno);
             ok = false;
             break;
         }
@@ -264,7 +264,7 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
         } else if (streq_ci(key, "on_click_brightness")) {
             set_opt_str(&next.on_click_brightness, val);
         } else {
-            fprintf(stderr, "[scrolltb] %s:%d: unknown key '%s'\n", path, lineno, key);
+            fprintf(stderr, "[wls-topbar] %s:%d: unknown key '%s'\n", path, lineno, key);
             ok = false;
             break;
         }
@@ -302,7 +302,8 @@ bool stb_config_load_auto(struct stb_config *cfg, const char *override_path) {
     if (override_path) {
         return stb_config_load_file(cfg, override_path);
     }
-    const char *env = getenv("SCROLLTB_CONFIG");
+    const char *env = getenv("WLS_TOPBAR_CONFIG");
+    if (!env || env[0] == '\0') env = getenv("SCROLLTB_CONFIG");
     if (env && env[0] != '\0') {
         return stb_config_load_file(cfg, env);
     }
@@ -312,9 +313,9 @@ bool stb_config_load_auto(struct stb_config *cfg, const char *override_path) {
     const char *xdg = getenv("XDG_CONFIG_HOME");
     const char *home = getenv("HOME");
     if (xdg && xdg[0] != '\0') {
-        snprintf(dir, sizeof(dir), "%s/scrolltb", xdg);
+        snprintf(dir, sizeof(dir), "%s/wls-topbar", xdg);
     } else if (home && home[0] != '\0') {
-        snprintf(dir, sizeof(dir), "%s/.config/scrolltb", home);
+        snprintf(dir, sizeof(dir), "%s/.config/wls-topbar", home);
     } else {
         return true;
     }
@@ -325,7 +326,7 @@ bool stb_config_load_auto(struct stb_config *cfg, const char *override_path) {
         if (f) {
             fwrite(DEFAULT_CONFIG_TEXT, 1, strlen(DEFAULT_CONFIG_TEXT), f);
             fclose(f);
-            fprintf(stderr, "[scrolltb] created default config at %s\n", path);
+            fprintf(stderr, "[wls-topbar] created default config at %s\n", path);
         }
     }
     if (access(path, R_OK) == 0) {

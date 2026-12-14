@@ -42,7 +42,7 @@ struct stb_config {
     bool show_brightness;
     bool show_battery;
     bool battery_detailed;  /* Show ETA + Watts alongside % (default true) */
-    bool show_kb_layout;    /* Show scrollwm kb_layout pill (default false) */
+    bool show_kb_layout;    /* Show wls-wm kb_layout pill (default false) */
 
     char *output;           /* Optional target wl_output name (NULL = default) */
 
@@ -62,7 +62,7 @@ void stb_config_free(struct stb_config *cfg);
 bool stb_config_load_file(struct stb_config *cfg, const char *path);
 bool stb_config_load_auto(struct stb_config *cfg, const char *override_path);
 
-/* ---------- Live scrollwm IPC State ---------- */
+/* ---------- Live wls-wm IPC State ---------- */
 
 struct stb_workspace_info {
     int index;

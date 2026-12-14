@@ -26,7 +26,7 @@ static void test_config_parser(void) {
            cfg.on_click_brightness == NULL);
 
     /* v0.3.0 & v0.4.0: show_kb_layout, show_brightness, output & on_click_* hooks + transactional reload */
-    const char *v04 = "/tmp/scrolltb_v04.conf";
+    const char *v04 = "/tmp/wls_topbar_v04.conf";
     FILE *fv = fopen(v04, "w");
     assert(fv);
     fprintf(fv,
@@ -55,7 +55,7 @@ static void test_config_parser(void) {
     unlink(v04);
 
     /* output = auto clears target output cleanly */
-    const char *v04_auto = "/tmp/scrolltb_v04_auto.conf";
+    const char *v04_auto = "/tmp/wls_topbar_v04_auto.conf";
     FILE *fa = fopen(v04_auto, "w");
     assert(fa);
     fprintf(fa, "output = auto\n");
@@ -73,7 +73,7 @@ static void test_config_parser(void) {
     assert(cfg.on_click_wifi == NULL && cfg.on_click_volume == NULL &&
            cfg.on_click_brightness == NULL);
 
-    const char *bad = "/tmp/scrolltb_bad.conf";
+    const char *bad = "/tmp/wls_topbar_bad.conf";
     FILE *f = fopen(bad, "w");
     assert(f);
     fprintf(f, "height = 5\n");
@@ -82,8 +82,36 @@ static void test_config_parser(void) {
     assert(cfg.height == 30); /* Transactional rollback preserved previous config */
     unlink(bad);
 
+    /* v0.5.0: $WLS_TOPBAR_CONFIG takes precedence over $SCROLLTB_CONFIG fallback */
+    const char *env_new = "/tmp/wls_topbar_env_new.conf";
+    const char *env_old = "/tmp/wls_topbar_env_old.conf";
+    FILE *fn = fopen(env_new, "w");
+    assert(fn);
+    fprintf(fn, "height = 34\n");
+    fclose(fn);
+    FILE *fo = fopen(env_old, "w");
+    assert(fo);
+    fprintf(fo, "height = 38\n");
+    fclose(fo);
+
+    setenv("SCROLLTB_CONFIG", env_old, 1);
+    unsetenv("WLS_TOPBAR_CONFIG");
     stb_config_free(&cfg);
-    printf("[PASS] scrolltb config parser & hex color preservation\n");
+    assert(stb_config_load_auto(&cfg, NULL));
+    assert(cfg.height == 38);
+
+    setenv("WLS_TOPBAR_CONFIG", env_new, 1);
+    stb_config_free(&cfg);
+    assert(stb_config_load_auto(&cfg, NULL));
+    assert(cfg.height == 34);
+
+    unsetenv("WLS_TOPBAR_CONFIG");
+    unsetenv("SCROLLTB_CONFIG");
+    unlink(env_new);
+    unlink(env_old);
+
+    stb_config_free(&cfg);
+    printf("[PASS] wls-topbar config parser, env precedence & hex color preservation\n");
 }
 
 static void test_ipc_json_parser(void) {
@@ -148,7 +176,7 @@ static void test_ipc_json_parser(void) {
     assert(stb_ipc_parse_state_json(kb_sample2, &st));
     assert(strcmp(st.kb_layout, "us") == 0);
     assert(!st.focused_maximized);
-    printf("[PASS] scrolltb NDJSON IPC state parser, kb_layout & unescaping\n");
+    printf("[PASS] wls-topbar NDJSON IPC state parser, kb_layout & unescaping\n");
 }
 
 static void test_sysinfo_probes(void) {
@@ -189,7 +217,7 @@ static void test_sysinfo_probes(void) {
 
     char live_bat[40] = "none";
     if (si.has_battery) stb_format_battery(&si, true, live_bat, sizeof(live_bat));
-    printf("[PASS] scrolltb native /proc + /sys probes (RAM %.1f/%.1fG, net=%s, bat=%s)\n",
+    printf("[PASS] wls-topbar native /proc + /sys probes (RAM %.1f/%.1fG, net=%s, bat=%s)\n",
            si.ram_used_gb, si.ram_total_gb, si.net_up ? "up" : "off", live_bat);
 }
 
@@ -273,7 +301,7 @@ static void test_sysinfo_safety_and_gating(void) {
     stb_sysinfo_destroy(&gated);
     stb_config_free(&cfg);
 
-    printf("[PASS] scrolltb CPU/battery/brightness safety guards & config show_* probe gating\n");
+    printf("[PASS] wls-topbar CPU/battery/brightness safety guards & config show_* probe gating\n");
 }
 
 int main(void) {
@@ -281,6 +309,6 @@ int main(void) {
     test_ipc_json_parser();
     test_sysinfo_probes();
     test_sysinfo_safety_and_gating();
-    printf("All scrolltb v0.4.0 tests passed!\n");
+    printf("All wls-topbar v0.5.0 tests passed!\n");
     return 0;
 }

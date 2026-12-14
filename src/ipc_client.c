@@ -179,40 +179,9 @@ bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out) {
 
 /* ---------- Socket Discovery & Non-Blocking Stream ---------- */
 
-static bool discover_socket(const char *override_sock, char *out, size_t cap) {
-    if (override_sock && override_sock[0] != '\0') {
-        snprintf(out, cap, "%s", override_sock);
-        return true;
-    }
-    const char *env = getenv("SCROLLWM_SOCKET");
-    if (env && env[0] != '\0') {
-        snprintf(out, cap, "%s", env);
-        return true;
-    }
-    const char *xdg = getenv("XDG_RUNTIME_DIR");
-    const char *wd = getenv("WAYLAND_DISPLAY");
-    if (xdg && xdg[0] != '\0' && wd && wd[0] != '\0') {
-        char exact[256];
-        snprintf(exact, sizeof(exact), "%s/scrollwm-%s.sock", xdg, wd);
-        if (access(exact, R_OK | W_OK) == 0) {
-            snprintf(out, cap, "%s", exact);
-            return true;
-        }
-    }
-    bool is_tmp = !(xdg && xdg[0] != '\0');
-    const char *dir_path = is_tmp ? "/tmp" : xdg;
-    uid_t uid = geteuid();
-    char prefix[64];
-    size_t prefix_len;
-    if (is_tmp) {
-        int pn = snprintf(prefix, sizeof(prefix), "scrollwm-%u-", (unsigned)uid);
-        if (pn <= 0 || (size_t)pn >= sizeof(prefix)) return false;
-        prefix_len = (size_t)pn;
-    } else {
-        memcpy(prefix, "scrollwm-", 10);
-        prefix_len = 9;
-    }
-
+static bool scan_socket_dir(const char *dir_path, uid_t uid, const char *prefix,
+                            char *out, size_t cap) {
+    size_t prefix_len = strlen(prefix);
     DIR *dir = opendir(dir_path);
     if (!dir) return false;
     struct dirent *ent;
@@ -236,6 +205,55 @@ static bool discover_socket(const char *override_sock, char *out, size_t cap) {
     }
     closedir(dir);
     return found;
+}
+
+static bool discover_socket(const char *override_sock, char *out, size_t cap) {
+    if (override_sock && override_sock[0] != '\0') {
+        snprintf(out, cap, "%s", override_sock);
+        return true;
+    }
+    const char *env = getenv("WLS_WM_SOCKET");
+    if (!env || env[0] == '\0') env = getenv("SCROLLWM_SOCKET");
+    if (env && env[0] != '\0') {
+        snprintf(out, cap, "%s", env);
+        return true;
+    }
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    const char *wd = getenv("WAYLAND_DISPLAY");
+    if (xdg && xdg[0] != '\0' && wd && wd[0] != '\0') {
+        char exact[256];
+        snprintf(exact, sizeof(exact), "%s/wls-wm-%s.sock", xdg, wd);
+        if (access(exact, R_OK | W_OK) == 0) {
+            snprintf(out, cap, "%s", exact);
+            return true;
+        }
+        snprintf(exact, sizeof(exact), "%s/scrollwm-%s.sock", xdg, wd);
+        if (access(exact, R_OK | W_OK) == 0) {
+            snprintf(out, cap, "%s", exact);
+            return true;
+        }
+    }
+    bool is_tmp = !(xdg && xdg[0] != '\0');
+    const char *dir_path = is_tmp ? "/tmp" : xdg;
+    uid_t uid = geteuid();
+    char prefix[64];
+
+    if (is_tmp) {
+        int pn = snprintf(prefix, sizeof(prefix), "wls-wm-%u-", (unsigned)uid);
+        if (pn > 0 && (size_t)pn < sizeof(prefix) &&
+            scan_socket_dir(dir_path, uid, prefix, out, cap)) {
+            return true;
+        }
+        pn = snprintf(prefix, sizeof(prefix), "scrollwm-%u-", (unsigned)uid);
+        if (pn > 0 && (size_t)pn < sizeof(prefix) &&
+            scan_socket_dir(dir_path, uid, prefix, out, cap)) {
+            return true;
+        }
+        return false;
+    }
+
+    if (scan_socket_dir(dir_path, uid, "wls-wm-", out, cap)) return true;
+    return scan_socket_dir(dir_path, uid, "scrollwm-", out, cap);
 }
 
 void stb_ipc_init(struct stb_ipc *ipc) {
@@ -295,7 +313,7 @@ bool stb_ipc_connect(struct stb_ipc *ipc, const char *override_sock) {
 
     ipc->fd = fd;
     ipc->state.connected = true;
-    fprintf(stderr, "[scrolltb] connected to scrollwm IPC: %s\n", ipc->sock_path);
+    fprintf(stderr, "[wls-topbar] connected to wls-wm IPC: %s\n", ipc->sock_path);
     return true;
 }
 

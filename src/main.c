@@ -240,7 +240,7 @@ static void reload_config(struct stb_app *app) {
         }
     }
     if (!loaded) {
-        fprintf(stderr, "[scrolltb] SIGHUP config reload failed, keeping previous config\n");
+        fprintf(stderr, "[wls-topbar] SIGHUP config reload failed, keeping previous config\n");
         return;
     }
 
@@ -270,7 +270,7 @@ static void reload_config(struct stb_app *app) {
 
     app->hover_idx = -1;
     app->needs_redraw = true;
-    fprintf(stderr, "[scrolltb] reloaded config on SIGHUP\n");
+    fprintf(stderr, "[wls-topbar] reloaded config on SIGHUP\n");
 }
 
 static void capture_display_snap(const struct stb_app *app, struct stb_display_snap *snap) {
@@ -376,7 +376,7 @@ static struct shm_slot *acquire_shm_slot(struct stb_app *app, int w, int h) {
     if (!chosen) return NULL;
 
     destroy_shm_slot(chosen);
-    int fd = memfd_create("scrolltb-shm", MFD_CLOEXEC);
+    int fd = memfd_create("wls-topbar-shm", MFD_CLOEXEC);
     if (fd < 0) return NULL;
     if (ftruncate(fd, (off_t)size) < 0) {
         close(fd);
@@ -948,7 +948,7 @@ int main(int argc, char **argv) {
         } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
             out_override = argv[++i];
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            fprintf(stderr, "Usage: scrolltb [-c <config.conf>] [-s <scrollwm.sock>] [-o <output>]\n");
+            fprintf(stderr, "Usage: wls-topbar [-c <config.conf>] [-s <wls-wm.sock>] [-o <output>]\n");
             return 0;
         }
     }
@@ -1000,7 +1000,7 @@ int main(int argc, char **argv) {
 
     app.display = wl_display_connect(NULL);
     if (!app.display) {
-        fprintf(stderr, "[scrolltb] failed to connect to Wayland display\n");
+        fprintf(stderr, "[wls-topbar] failed to connect to Wayland display\n");
         if (app.sfd >= 0) close(app.sfd);
         stb_sysinfo_destroy(&app.sys);
         stb_ipc_disconnect(&app.ipc);
@@ -1018,7 +1018,7 @@ int main(int argc, char **argv) {
     }
 
     if (!app.compositor || !app.shm || !app.layer_shell) {
-        fprintf(stderr, "[scrolltb] compositor missing wl_compositor, wl_shm, or zwlr_layer_shell_v1\n");
+        fprintf(stderr, "[wls-topbar] compositor missing wl_compositor, wl_shm, or zwlr_layer_shell_v1\n");
         goto cleanup;
     }
 
@@ -1038,9 +1038,9 @@ int main(int argc, char **argv) {
             }
         }
         if (target_wl_out) {
-            fprintf(stderr, "[scrolltb] targeting output '%s'\n", target_out_name);
+            fprintf(stderr, "[wls-topbar] targeting output '%s'\n", target_out_name);
         } else {
-            fprintf(stderr, "[scrolltb] output '%s' not found, falling back to default output\n",
+            fprintf(stderr, "[wls-topbar] output '%s' not found, falling back to default output\n",
                     target_out_name);
         }
     }
@@ -1049,7 +1049,7 @@ int main(int argc, char **argv) {
     wl_surface_add_listener(app.surface, &surface_listener, &app);
     app.layer_surface = zwlr_layer_shell_v1_get_layer_surface(
         app.layer_shell, app.surface, target_wl_out,
-        ZWLR_LAYER_SHELL_V1_LAYER_TOP, "scrolltb");
+        ZWLR_LAYER_SHELL_V1_LAYER_TOP, "wls-topbar");
     zwlr_layer_surface_v1_set_anchor(
         app.layer_surface,
         ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP |
@@ -1218,7 +1218,7 @@ int main(int argc, char **argv) {
                 if (memcmp(&cur_snap, &app.last_snap, sizeof(cur_snap)) != 0) {
                     app.needs_redraw = true;
                 }
-                /* Re-attempt scrollwm IPC reconnect with exponential backoff */
+                /* Re-attempt wls-wm IPC reconnect with exponential backoff */
                 if (app.ipc.fd < 0 && now_ms >= app.ipc_next_retry_ms) {
                     if (stb_ipc_connect(&app.ipc, app.sock_override)) {
                         app.ipc_retry_ms = 2000u;

@@ -34,7 +34,7 @@ PROTO_OBJS := $(patsubst $(BUILD)/%.c,$(BUILD)/%.o,$(PROTO_SRCS))
 
 .PHONY: all clean test
 
-all: $(BUILD)/scrolltb
+all: $(BUILD)/wls-topbar
 
 $(BUILD):
 	@mkdir -p $(BUILD)
@@ -51,14 +51,14 @@ $(BUILD)/%.o: $(SRC)/%.c $(SRC)/scrolltb.h $(PROTO_HDRS) | $(BUILD)
 $(BUILD)/%-protocol.o: $(BUILD)/%-protocol.c | $(BUILD)
 	$(CC) $(CFLAGS) -Wno-pedantic -c $< -o $@
 
-$(BUILD)/scrolltb: $(APP_OBJS) $(PROTO_OBJS)
+$(BUILD)/wls-topbar: $(APP_OBJS) $(PROTO_OBJS)
 	$(CC) $^ $(LDFLAGS) -o $@
 
-$(BUILD)/test_scrolltb: tests/test_scrolltb.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/scrolltb.h | $(BUILD)
-	$(CC) $(CFLAGS) tests/test_scrolltb.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c -lm -o $@
+$(BUILD)/test_wls_topbar: tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/scrolltb.h | $(BUILD)
+	$(CC) $(CFLAGS) tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c -lm -o $@
 
-test: $(BUILD)/test_scrolltb
-	./$(BUILD)/test_scrolltb
+test: $(BUILD)/test_wls_topbar
+	./$(BUILD)/test_wls_topbar
 
 clean:
 	rm -rf $(BUILD)

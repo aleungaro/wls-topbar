@@ -1,12 +1,12 @@
-# scrolltb
+# wls-topbar
 
-A minimal, macOS-inspired Wayland top bar written in **C11** (**v0.4.0**) — designed as the sister project to [scrollwm](../scrollwm) and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
+A minimal, macOS-inspired Wayland top bar written in **C11** (**v0.5.0**) — designed as the sister project to [wls-wm](../wls-wm) and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
 
 ## Key Features
 
 - **Strict 2-library runtime ceiling** — links only `wayland-client` and `freetype2` (+ `libc`/`libm`). Zero GTK, Cairo, Pango, Fontconfig, GLib, or DBus (~217 KB binary, <5 MB RSS).
 - **macOS Top Bar Aesthetic** — calm 30 px dark translucent strip with a 1 px hairline border, analytical anti-aliased hover capsules, and FreeType glyph caching at native fractional HiDPI scale (`wp_fractional_scale_v1` + `wp_viewporter`).
-- **Live `scrollwm` IPC Integration** — subscribes to `$SCROLLWM_SOCKET` (event-driven NDJSON stream, 0% idle polling) for the bold active app name, ellipsized window title, clickable workspace pills with strip column dots, `PiP`/`Float`/`Max` mode badges, and an optional `kb_layout` pill (`show_kb_layout`).
+- **Live `wls-wm` IPC Integration** — subscribes to `$WLS_WM_SOCKET` (with `$SCROLLWM_SOCKET` fallback; event-driven NDJSON stream, 0% idle polling) for the bold active app name, ellipsized window title, clickable workspace pills with strip column dots, `PiP`/`Float`/`Max` mode badges, and an optional `kb_layout` pill (`show_kb_layout`).
 - **Native Linux & MacBook Sysfs Probes** — reads a 4-bar CPU micro-meter (`cpu_interval`), RAM, network, MacBook/Linux sysfs battery (AC state, ETA, and Watts via `battery_detailed`), and `/sys/class/backlight/*` brightness (`show_brightness`, auto-hidden on desktops) directly from `/proc` and `/sys` with zero background shell forks. Volume (`wpctl`) and backlight (`brightnessctl`) adjustments run asynchronously on demand.
 - **Signals, Hooks & Multi-Output** — `SIGUSR1` instant volume/sysinfo refresh, `SIGHUP` live config hot-reload, optional `on_click_*` shell hooks, and per-output targeting via `-o`/`--output <name>` or `output = <name>`.
 
@@ -25,25 +25,25 @@ sudo pacman -S gcc make pkgconf wayland freetype2
 
 ```bash
 make test     # Build and run config, IPC JSON, and sysinfo unit tests
-make          # Build ./build/scrolltb
+make          # Build ./build/wls-topbar
 make clean    # Remove build artifacts
 ```
 
 ## How to Run
 
-### 1. Automatically with `scrollwm` (Recommended)
-`scrollwm`'s configs already launch `scrolltb` at startup:
+### 1. Automatically with `wls-wm` (Recommended)
+`wls-wm`'s configs already launch `wls-topbar` at startup:
 ```ini
-exec = /home/ungaro/Projects/scrolltb/build/scrolltb
+exec = /home/ungaro/Projects/wls-topbar/build/wls-topbar
 ```
-Because `scrollwm` exports `$WAYLAND_DISPLAY` and `$SCROLLWM_SOCKET`, `scrolltb` connects automatically and reserves the top strut.
+Because `wls-wm` exports `$WAYLAND_DISPLAY` and `$WLS_WM_SOCKET`, `wls-topbar` connects automatically and reserves the top strut.
 
 ### 2. Standalone (e.g. inside `niri` or manually)
 ```bash
-./build/scrolltb                     # Uses ~/.config/scrolltb/config.conf (auto-created on first run)
-./build/scrolltb -c ./config.conf    # Explicit config file
-./build/scrolltb -s /path/to.sock    # Explicit scrollwm IPC socket
-./build/scrolltb -o DP-1             # Target a specific Wayland output (--output <name>)
+./build/wls-topbar                     # Uses ~/.config/wls-topbar/config.conf (auto-created on first run)
+./build/wls-topbar -c ./config.conf    # Explicit config file
+./build/wls-topbar -s /path/to.sock    # Explicit wls-wm IPC socket
+./build/wls-topbar -o DP-1             # Target a specific Wayland output (--output <name>)
 ```
 
 ## Interactions
@@ -64,16 +64,16 @@ Because `scrollwm` exports `$WAYLAND_DISPLAY` and `$SCROLLWM_SOCKET`, `scrolltb`
 ## Signals
 
 ```bash
-pkill -USR1 scrolltb    # Instant volume & sysinfo refresh (e.g. from volume/brightness keybinds)
-pkill -HUP scrolltb     # Hot-reload config.conf live (keeps previous config on error)
+pkill -USR1 wls-topbar  # Instant volume & sysinfo refresh (e.g. from volume/brightness keybinds)
+pkill -HUP wls-topbar   # Hot-reload config.conf live (keeps previous config on error)
 ```
 
 ## Configuration
 
 Lookup order:
 1. `-c <path>` / `--config <path>`
-2. `$SCROLLTB_CONFIG`
-3. `$XDG_CONFIG_HOME/scrolltb/config.conf` (defaults to `~/.config/scrolltb/config.conf`, auto-created on first run)
+2. `$WLS_TOPBAR_CONFIG` (fallback: `$SCROLLTB_CONFIG`)
+3. `$XDG_CONFIG_HOME/wls-topbar/config.conf` (defaults to `~/.config/wls-topbar/config.conf`, auto-created on first run)
 
 Key options in [`config.conf`](config.conf):
 - **Appearance & layout:** `height`, `font`, `font_bold`, `font_size`, colors, `clock_format`, `clock_seconds`, `output` (overridden by `-o`/`--output <name>`)

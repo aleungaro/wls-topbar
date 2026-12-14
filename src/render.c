@@ -219,7 +219,7 @@ struct stb_renderer *stb_renderer_create(const struct stb_config *cfg) {
     if (!r) return NULL;
 
     if (FT_Init_FreeType(&r->ft) != 0) {
-        fprintf(stderr, "[scrolltb] FT_Init_FreeType failed\n");
+        fprintf(stderr, "[wls-topbar] FT_Init_FreeType failed\n");
         free(r);
         return NULL;
     }
@@ -247,7 +247,7 @@ struct stb_renderer *stb_renderer_create(const struct stb_config *cfg) {
     const char *bold_path = find_first_font(cfg ? cfg->font_bold_path : NULL, BOLD_FONTS);
 
     if (!reg_path || FT_New_Face(r->ft, reg_path, 0, &r->face_reg) != 0) {
-        fprintf(stderr, "[scrolltb] failed to load font '%s'\n", reg_path ? reg_path : "(none)");
+        fprintf(stderr, "[wls-topbar] failed to load font '%s'\n", reg_path ? reg_path : "(none)");
         FT_Done_FreeType(r->ft);
         free(r);
         return NULL;
@@ -256,7 +256,7 @@ struct stb_renderer *stb_renderer_create(const struct stb_config *cfg) {
         r->face_bold = NULL;
     }
 
-    fprintf(stderr, "[scrolltb] loaded fonts: reg=%s bold=%s\n",
+    fprintf(stderr, "[wls-topbar] loaded fonts: reg=%s bold=%s\n",
             reg_path, (r->face_bold && bold_path) ? bold_path : reg_path);
     ensure_font_size(r, cfg ? cfg->font_size : 13);
     return r;
@@ -405,7 +405,7 @@ static int draw_text(struct stb_renderer *r, uint32_t *px, int bw, int bh,
 
 static void format_app_name(const char *app_id, char *out, size_t cap) {
     if (!app_id || app_id[0] == '\0') {
-        snprintf(out, cap, "ScrollWM");
+        snprintf(out, cap, "wls-wm");
         return;
     }
     /* Strip reverse-DNS prefix like "org.mozilla.firefox" -> "Firefox" */
@@ -661,7 +661,7 @@ void stb_renderer_draw(struct stb_renderer *r,
         lx += app_tw + app_pad * 2 + (int)llround(6.0 * scale);
     }
 
-    /* 3c. Compact clickable Workspace + Strip Column Pills (when connected to scrollwm) */
+    /* 3c. Compact clickable Workspace + Strip Column Pills (when connected to wls-wm) */
     if (wm && wm->connected && cfg->show_workspaces && wm->ws_len > 0) {
         int ws_limit = wm->ws_len > 8 ? 8 : wm->ws_len;
         for (int i = 0; i < ws_limit; i++) {
@@ -884,7 +884,7 @@ void stb_renderer_draw(struct stb_renderer *r,
         }
     }
 
-    /* 4f. Optional keyboard layout pill (from scrollwm IPC kb_layout) */
+    /* 4f. Optional keyboard layout pill (from wls-wm IPC kb_layout) */
     if (cfg->show_kb_layout && wm && wm->connected && wm->kb_layout[0] != '\0') {
         int ktw = measure_text(r, wm->kb_layout, false);
         int kpad = (int)llround(6.0 * scale);
