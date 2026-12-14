@@ -1,0 +1,208 @@
+.TH WLS-TOPBAR 1 "2026-12-14" "wls-topbar 0.5.0" "User Commands"
+.SH NAME
+wls-topbar \- minimal, macOS-inspired Wayland top bar for wls-wm and wlr-layer-shell compositors
+.SH SYNOPSIS
+.B wls-topbar
+.RI [ \-c | \-\-config " " PATH ]
+.RI [ \-s | \-\-socket " " PATH ]
+.RI [ \-o | \-\-output " " NAME ]
+.RI [ \-h | \-\-help ]
+.SH DESCRIPTION
+.B wls-topbar
+is a lightweight, macOS-inspired Wayland top bar written in C11 using
+.B wlr-layer-shell
+with
+.B wl_shm
+rendering, FreeType glyph caching, and native fractional HiDPI scaling
+(\fBwp_fractional_scale_v1\fR + \fBwp_viewporter\fR).
+It links only \fBwayland-client\fR and \fBfreetype2\fR at runtime and reads
+CPU, RAM, network, battery, and backlight telemetry directly from
+\fI/proc\fR and \fI/sys\fR without background shell forks.
+.PP
+When running under
+.BR wls-wm (1),
+.B wls-topbar
+subscribes to the compositor's event-driven NDJSON IPC socket for the active
+application name, window title, clickable workspace pills with strip column
+indicators, window mode badges, and optional keyboard layout indicator.
+It also works standalone on any \fBwlr-layer-shell\fR compositor.
+.SH OPTIONS
+.TP
+.BR \-c ", " \-\-config " " \fIPATH\fR
+Load configuration from \fIPATH\fR instead of the environment or default XDG
+config file.
+.TP
+.BR \-s ", " \-\-socket " " \fIPATH\fR
+Connect to the \fBwls-wm\fR IPC Unix domain socket at \fIPATH\fR instead of
+using \fBWLS_WM_SOCKET\fR or automatic socket discovery.
+.TP
+.BR \-o ", " \-\-output " " \fINAME\fR
+Target a specific Wayland output by name (for example \fBDP-1\fR or
+\fBeDP-1\fR). Overrides the \fBoutput\fR configuration key. If the requested
+output is not found, \fBwls-topbar\fR falls back to the default output.
+.TP
+.BR \-h ", " \-\-help
+Print usage summary to standard error and exit.
+.SH WIDGETS
+.TP
+.B Brand mark (left)
+Compact top-left icon for quick compositor overview and hotkey overlay access.
+.TP
+.B Active app & window title (left)
+Displays the focused application name in bold followed by an ellipsized window
+title and mode badges (\fBPiP\fR, \fBFloat\fR, \fBMax\fR) from \fBwls-wm\fR.
+.TP
+.B Workspace pills (left)
+Interactive workspace indicators showing strip column dots and the active
+workspace.
+.TP
+.B Clock (center)
+Centered date and time formatted with \fBstrftime\fR(3) via \fBclock_format\fR.
+.TP
+.B System tray gadgets (right)
+Optional \fBkb_layout\fR pill, 4-bar CPU micro-meter, RAM usage, network
+status (Wi-Fi/Ethernet), battery status (percentage, AC state, ETA, and
+Watts), backlight brightness (\fI/sys/class/backlight/*\fR, automatically
+hidden when no backlight device exists), and PipeWire/WirePlumber volume
+status.
+.SH INTERACTIONS
+.TP
+.B Brand mark
+Left-click toggles Scale Overview; right-click toggles the compositor hotkey
+overlay.
+.TP
+.B Active app name
+Left-click centers the focused column; middle-click closes the focused window.
+.TP
+.B Workspace pills
+Left-click focuses the clicked workspace; scroll switches workspaces up or
+down.
+.TP
+.B Bar background
+Scroll focuses the left or right column in \fBwls-wm\fR.
+.TP
+.B Center clock
+Left-click toggles seconds display, or runs \fBon_click_clock\fR if set.
+.TP
+.B CPU micro-meter
+Left-click toggles numeric percentage readout, or runs \fBon_click_cpu\fR if
+set.
+.TP
+.B RAM / Network
+Left-click runs \fBon_click_ram\fR or \fBon_click_wifi\fR when configured.
+.TP
+.B Battery
+Left-click toggles compact percentage vs. detailed ETA + Watts readout, or
+runs \fBon_click_battery\fR if set.
+.TP
+.B Brightness
+Scroll adjusts brightness by \fB\[+-]5%\fR asynchronously via
+\fBbrightnessctl\fR(1); left-click refreshes brightness and runs
+\fBon_click_brightness\fR if set.
+.TP
+.B Volume
+Scroll adjusts volume by \fB\[+-]5%\fR asynchronously via \fBwpctl\fR(1);
+left-click or middle-click toggles mute (left-click runs
+\fBon_click_volume\fR if set).
+.SH SIGNALS
+.TP
+.B SIGUSR1
+Trigger an immediate volume and sysinfo refresh (useful from volume or
+brightness keybindings, e.g. \fBpkill \-USR1 wls-topbar\fR).
+.TP
+.B SIGHUP
+Hot-reload the configuration file live without restarting the bar. If the
+updated file contains a syntax or validation error, the previous configuration
+is preserved.
+.TP
+.BR SIGINT ", " SIGTERM
+Shut down cleanly and release Wayland resources.
+.SH CONFIGURATION
+Configuration lookup order:
+.IP 1. 4
+\fB\-c\fR / \fB\-\-config\fR \fIPATH\fR
+.IP 2. 4
+\fB$WLS_TOPBAR_CONFIG\fR (fallback: \fB$SCROLLTB_CONFIG\fR)
+.IP 3. 4
+\fI$XDG_CONFIG_HOME/wls-topbar/config.conf\fR (defaults to
+\fI~/.config/wls-topbar/config.conf\fR, auto-created on first run)
+.PP
+Files use \fBkey = value\fR syntax with \fB#\fR comments. Colors accept
+\fB#RRGGBB\fR or \fB#RRGGBBAA\fR hex values; booleans accept
+\fBtrue\fR/\fBfalse\fR, \fByes\fR/\fBno\fR, or \fB1\fR/\fB0\fR.
+.TP
+.B height
+Bar height in logical pixels, \fB20\fR to \fB64\fR (default: \fB30\fR).
+.TP
+.B font_size
+Font size in logical pixels, \fB8\fR to \fB32\fR (default: \fB13\fR).
+.TP
+.BR font ", " font_bold
+Path to regular and bold TrueType/OpenType font files, or \fBauto\fR for
+automatic system font discovery (default: \fBauto\fR).
+.TP
+.BR bg_color ", " border_color ", " fg_color ", " muted_color ", " accent_color ", " hover_color
+UI color palette in \fB#RRGGBB\fR or \fB#RRGGBBAA\fR format.
+.TP
+.B clock_format
+\fBstrftime\fR(3) format string for the center clock (default:
+\fB%a %b %e  %H:%M\fR).
+.TP
+.B clock_seconds
+Show seconds in the center clock on startup (default: \fBfalse\fR).
+.TP
+.BR show_title ", " show_workspaces ", " show_cpu ", " show_ram ", " show_net ", " show_volume ", " show_brightness ", " show_battery
+Enable or disable individual widgets (all default to \fBtrue\fR).
+.TP
+.B cpu_interval
+CPU sampling interval in seconds, \fB1\fR to \fB60\fR (default: \fB5\fR).
+.TP
+.B battery_detailed
+Show ETA and power draw in Watts alongside battery percentage (default:
+\fBtrue\fR).
+.TP
+.B show_kb_layout
+Show the active keyboard layout pill reported by \fBwls-wm\fR (default:
+\fBfalse\fR).
+.TP
+.B output
+Wayland output name to bind to, or \fBauto\fR for the compositor default.
+Overridden by \fB\-o\fR/\fB\-\-output\fR.
+.TP
+.BR on_click_wifi ", " on_click_cpu ", " on_click_ram ", " on_click_battery ", " on_click_clock ", " on_click_volume ", " on_click_brightness
+Optional shell commands executed via \fB/bin/sh \-c\fR when the corresponding
+widget is left-clicked. When empty or unset, the built-in click action is used.
+.SH ENVIRONMENT
+.TP
+.B WLS_TOPBAR_CONFIG
+Path to a configuration file (checked when \fB\-c\fR is not passed; falls back
+to \fBSCROLLTB_CONFIG\fR).
+.TP
+.B WLS_WM_SOCKET
+Path to the \fBwls-wm\fR IPC Unix socket (checked when \fB\-s\fR is not
+passed; falls back to \fBSCROLLWM_SOCKET\fR).
+.TP
+.B XDG_CONFIG_HOME
+Base directory for user configuration (defaults to \fI~/.config\fR).
+.TP
+.B XDG_RUNTIME_DIR
+Runtime directory used for Wayland and automatic \fBwls-wm\fR IPC socket
+discovery.
+.TP
+.B WAYLAND_DISPLAY
+Wayland compositor socket name.
+.SH FILES
+.TP
+.I ~/.config/wls-topbar/config.conf
+Default user configuration file (created automatically on first run).
+.TP
+.I /usr/share/wls-topbar/config.conf
+Example configuration file installed with the package.
+.TP
+.I /usr/share/licenses/wls-topbar/LICENSE
+MIT license text.
+.SH SEE ALSO
+.BR wls-wm (1),
+.BR wls-term (1)
+.SH LICENSE
+MIT License.

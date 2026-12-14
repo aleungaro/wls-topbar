@@ -1,3 +1,6 @@
+PREFIX  ?= /usr/local
+DESTDIR ?=
+
 CC      := gcc
 SCANNER := wayland-scanner
 BUILD   := build
@@ -32,7 +35,7 @@ APP_SRCS := \
 APP_OBJS   := $(patsubst $(SRC)/%.c,$(BUILD)/%.o,$(APP_SRCS))
 PROTO_OBJS := $(patsubst $(BUILD)/%.c,$(BUILD)/%.o,$(PROTO_SRCS))
 
-.PHONY: all clean test
+.PHONY: all clean test install uninstall
 
 all: $(BUILD)/wls-topbar
 
@@ -59,6 +62,19 @@ $(BUILD)/test_wls_topbar: tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/ipc_cli
 
 test: $(BUILD)/test_wls_topbar
 	./$(BUILD)/test_wls_topbar
+
+install: all
+	install -Dm755 $(BUILD)/wls-topbar $(DESTDIR)$(PREFIX)/bin/wls-topbar
+	install -Dm644 extra/wls-topbar.1 $(DESTDIR)$(PREFIX)/share/man/man1/wls-topbar.1
+	install -Dm644 config.conf $(DESTDIR)$(PREFIX)/share/wls-topbar/config.conf
+	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/wls-topbar/LICENSE
+
+uninstall:
+	rm -f $(DESTDIR)$(PREFIX)/bin/wls-topbar
+	rm -f $(DESTDIR)$(PREFIX)/share/man/man1/wls-topbar.1
+	rm -f $(DESTDIR)$(PREFIX)/share/wls-topbar/config.conf
+	rm -f $(DESTDIR)$(PREFIX)/share/licenses/wls-topbar/LICENSE
+	rmdir --ignore-fail-on-non-empty $(DESTDIR)$(PREFIX)/share/wls-topbar $(DESTDIR)$(PREFIX)/share/licenses/wls-topbar 2>/dev/null || true
 
 clean:
 	rm -rf $(BUILD)

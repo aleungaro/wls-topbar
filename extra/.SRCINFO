@@ -1,0 +1,21 @@
+pkgbase = wls-topbar
+	pkgdesc = Minimal, macOS-inspired Wayland top bar for wls-wm and wlr-layer-shell compositors
+	pkgver = 0.5.0
+	pkgrel = 1
+	url = https://github.com/aleungaro/wls-topbar
+	arch = x86_64
+	arch = aarch64
+	license = MIT
+	makedepends = gcc
+	makedepends = make
+	makedepends = pkgconf
+	depends = wayland
+	depends = freetype2
+	optdepends = wls-wm: scrolling Wayland compositor with native IPC integration
+	optdepends = wireplumber: volume status and scroll/mute control via wpctl
+	optdepends = brightnessctl: backlight scroll adjustment
+	optdepends = ttf-dejavu: fallback system sans-serif font
+	source = wls-topbar-0.5.0.tar.gz::https://github.com/aleungaro/wls-topbar/archive/refs/tags/v0.5.0.tar.gz
+	sha256sums = SKIP
+
+pkgname = wls-topbar

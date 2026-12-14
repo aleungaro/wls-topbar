@@ -1,6 +1,8 @@
 # wls-topbar
 
-A minimal, macOS-inspired Wayland top bar written in **C11** (**v0.5.0**) — designed as the sister project to [wls-wm](../wls-wm) and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
+A minimal, macOS-inspired Wayland top bar written in **C11** (**v0.5.0**) — designed as the sister project to [wls-wm](https://github.com/aleungaro/wls-wm) and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
+
+[Changelog](CHANGELOG.md) · [Man Page](extra/wls-topbar.1) · [License](LICENSE)
 
 ## Key Features
 
@@ -21,30 +23,53 @@ Arch Linux:
 sudo pacman -S gcc make pkgconf wayland freetype2
 ```
 
-## Build & Test
+## Install
+
+### Arch Linux (`extra/PKGBUILD`)
 
 ```bash
-make test     # Build and run config, IPC JSON, and sysinfo unit tests
-make          # Build ./build/wls-topbar
-make clean    # Remove build artifacts
+cd extra
+makepkg -si
+```
+
+### From Source (`make install` / `make uninstall`)
+
+```bash
+make test                         # Build and run config, IPC JSON, and sysinfo unit tests
+make                              # Build ./build/wls-topbar
+sudo make PREFIX=/usr/local install
+```
+
+This installs:
+- `$(PREFIX)/bin/wls-topbar`
+- `$(PREFIX)/share/man/man1/wls-topbar.1` (view with `man wls-topbar`)
+- `$(PREFIX)/share/wls-topbar/config.conf` (example config)
+- `$(PREFIX)/share/licenses/wls-topbar/LICENSE`
+
+To uninstall or clean build artifacts:
+```bash
+sudo make PREFIX=/usr/local uninstall
+make clean
 ```
 
 ## How to Run
 
 ### 1. Automatically with `wls-wm` (Recommended)
-`wls-wm`'s configs already launch `wls-topbar` at startup:
+Add `wls-topbar` to your `wls-wm` config:
 ```ini
-exec = /home/ungaro/Projects/wls-topbar/build/wls-topbar
+exec = wls-topbar
 ```
 Because `wls-wm` exports `$WAYLAND_DISPLAY` and `$WLS_WM_SOCKET`, `wls-topbar` connects automatically and reserves the top strut.
 
 ### 2. Standalone (e.g. inside `niri` or manually)
 ```bash
-./build/wls-topbar                     # Uses ~/.config/wls-topbar/config.conf (auto-created on first run)
-./build/wls-topbar -c ./config.conf    # Explicit config file
-./build/wls-topbar -s /path/to.sock    # Explicit wls-wm IPC socket
-./build/wls-topbar -o DP-1             # Target a specific Wayland output (--output <name>)
+wls-topbar                     # Uses ~/.config/wls-topbar/config.conf (auto-created on first run)
+wls-topbar -c ./config.conf    # Explicit config file
+wls-topbar -s /path/to.sock    # Explicit wls-wm IPC socket
+wls-topbar -o DP-1             # Target a specific Wayland output (--output <name>)
 ```
+
+See `man wls-topbar` (or [`extra/wls-topbar.1`](extra/wls-topbar.1)) for full CLI, configuration, and signal documentation.
 
 ## Interactions
 
@@ -79,3 +104,7 @@ Key options in [`config.conf`](config.conf):
 - **Appearance & layout:** `height`, `font`, `font_bold`, `font_size`, colors, `clock_format`, `clock_seconds`, `output` (overridden by `-o`/`--output <name>`)
 - **Gadgets & badges:** `show_title`, `show_workspaces`, `show_cpu`, `cpu_interval` (seconds, default `5`), `show_ram`, `show_net`, `show_volume`, `show_brightness`, `show_battery`, `battery_detailed` (default `true`), `show_kb_layout` (default `false`)
 - **Optional left-click shell hooks:** `on_click_wifi`, `on_click_cpu`, `on_click_ram`, `on_click_battery`, `on_click_clock`, `on_click_volume`, `on_click_brightness` (when empty, built-in click behavior applies)
+
+## License
+
+MIT — see [LICENSE](LICENSE).

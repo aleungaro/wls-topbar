@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  ci:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Install build and lint dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc \
+            make \
+            pkg-config \
+            libwayland-dev \
+            libwayland-bin \
+            libfreetype-dev \
+            groff \
+            shellcheck
+
+      - name: Verify packaging and man page
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash -n extra/PKGBUILD
+          shellcheck -s bash -e SC2034,SC2154 extra/PKGBUILD
+          GROFF_WARNINGS="$(groff -man -Tutf8 -ww -z extra/wls-topbar.1 2>&1)"
+          if [[ -n "$GROFF_WARNINGS" ]]; then
+            echo "Manpage groff warnings:" >&2
+            echo "$GROFF_WARNINGS" >&2
+            exit 1
+          fi
+
+      - name: Build wls-topbar
+        run: make clean all
+
+      - name: Run unit tests
+        run: make test
+
+      - name: Verify staged install
+        run: |
+          make DESTDIR=/tmp/wls-topbar-stage PREFIX=/usr install
+          test -x /tmp/wls-topbar-stage/usr/bin/wls-topbar
+          test -f /tmp/wls-topbar-stage/usr/share/man/man1/wls-topbar.1
+          test -f /tmp/wls-topbar-stage/usr/share/wls-topbar/config.conf
+          test -f /tmp/wls-topbar-stage/usr/share/licenses/wls-topbar/LICENSE
+          rm -rf /tmp/wls-topbar-stage
