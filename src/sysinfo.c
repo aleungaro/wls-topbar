@@ -369,6 +369,10 @@ static bool read_backlight_ll(const char *dev, const char *attr, long long *out)
     return ok;
 }
 
+static bool is_aux_backlight(const char *name) {
+    return strstr(name, "appletb") != NULL || strstr(name, "kbd") != NULL;
+}
+
 static void scan_backlight(struct stb_sysinfo *si) {
     si->bri_name[0] = '\0';
     si->bri_scanned = true;
@@ -376,18 +380,34 @@ static void scan_backlight(struct stb_sysinfo *si) {
     DIR *dir = opendir("/sys/class/backlight");
     if (!dir) return;
 
+    char best_name[128] = { 0 };
+    long long best_max = -1;
+    bool best_is_aux = true;
+
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         if (ent->d_name[0] == '.') continue;
         long long cur = 0, max_v = 0;
-        if (read_backlight_ll(ent->d_name, "brightness", &cur) &&
-            read_backlight_ll(ent->d_name, "max_brightness", &max_v) &&
-            max_v > 0) {
-            snprintf(si->bri_name, sizeof(si->bri_name), "%.127s", ent->d_name);
-            break;
+        if (!read_backlight_ll(ent->d_name, "brightness", &cur) ||
+            !read_backlight_ll(ent->d_name, "max_brightness", &max_v) ||
+            max_v <= 0) {
+            continue;
+        }
+        bool aux = is_aux_backlight(ent->d_name);
+        /* Prefer main display backlight over auxiliary (e.g. Touch Bar appletb_backlight),
+         * and break ties by highest max_brightness (e.g. gmux_backlight 65535 > 2). */
+        if (best_name[0] == '\0' || (best_is_aux && !aux) ||
+            (best_is_aux == aux && max_v > best_max)) {
+            snprintf(best_name, sizeof(best_name), "%.127s", ent->d_name);
+            best_max = max_v;
+            best_is_aux = aux;
         }
     }
     closedir(dir);
+
+    if (best_name[0] != '\0') {
+        snprintf(si->bri_name, sizeof(si->bri_name), "%.127s", best_name);
+    }
 }
 
 static bool read_brightness(struct stb_sysinfo *si) {
@@ -585,8 +605,13 @@ void stb_sysinfo_adjust_brightness(struct stb_sysinfo *si, int delta_pct) {
     } else {
         snprintf(arg, sizeof(arg), "%d%%-", amt);
     }
-    char *argv[] = { "brightnessctl", "set", arg, NULL };
-    (void)spawn_brightnessctl(si, argv);
+    if (si->bri_name[0] != '\0') {
+        char *argv[] = { "brightnessctl", "-d", si->bri_name, "set", arg, NULL };
+        (void)spawn_brightnessctl(si, argv);
+    } else {
+        char *argv[] = { "brightnessctl", "-c", "backlight", "set", arg, NULL };
+        (void)spawn_brightnessctl(si, argv);
+    }
 }
 
 static bool parse_wpctl_output(struct stb_sysinfo *si, const char *buf) {

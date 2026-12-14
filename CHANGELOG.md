@@ -2,6 +2,9 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.5.1 (2026-12-14)
+- **MacBook Display Backlight Selection:** `scan_backlight()` now prefers the main display backlight (highest `max_brightness`, deprioritizing auxiliary devices such as `appletb_backlight` on MacBook Touch Bar) and passes `-d <device>` to `brightnessctl` on scroll.
+
 ## v0.5.0 (2026-12-14)
 - **Rebranded to `wls-topbar`:** Clean rename across binary, layer-shell namespace, `~/.config/wls-topbar/config.conf`, `$WLS_TOPBAR_CONFIG` (with `$SCROLLTB_CONFIG` fallback), and `wls-wm` IPC (`$WLS_WM_SOCKET` with `$SCROLLWM_SOCKET` fallback).
 - **Packaging & Release Readiness:** Added MIT `LICENSE`, `CHANGELOG.md`, `wls-topbar(1)` man page, `Makefile` `install`/`uninstall` targets (`PREFIX`/`DESTDIR`), Arch Linux `extra/PKGBUILD` + `.SRCINFO`, and GitHub Actions CI.

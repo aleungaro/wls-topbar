@@ -1,6 +1,6 @@
 # Maintainer: ungaro <aleungaro@gmail.com>
 pkgname=wls-topbar
-pkgver=0.5.0
+pkgver=0.5.1
 pkgrel=1
 pkgdesc='Wayland Simple Topbar — minimal macOS-inspired Wayland top bar for wls-wm and wlr-layer-shell'
 arch=('x86_64' 'aarch64')
