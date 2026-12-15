@@ -147,6 +147,7 @@ void stb_config_init_defaults(struct stb_config *cfg) {
 }
 
 bool stb_config_load_file(struct stb_config *cfg, const char *path) {
+    if (!cfg || !path) return false;
     FILE *f = fopen(path, "r");
     if (!f) return false;
 

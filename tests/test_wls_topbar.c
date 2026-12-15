@@ -334,6 +334,6 @@ int main(void) {
     test_ipc_json_parser();
     test_sysinfo_probes();
     test_sysinfo_safety_and_gating();
-    printf("All wls-topbar v0.6.1 tests passed!\n");
+    printf("All wls-topbar v0.7.0 tests passed!\n");
     return 0;
 }

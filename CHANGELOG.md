@@ -2,6 +2,13 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.7.0 (2026-12-15)
+- **Automated ASan + UBSan Soak & Stress Testing (`make soak`):**
+  - Added `tests/test_soak.c` and the `make soak` Makefile target compiled with `-fsanitize=address,undefined -fno-omit-frame-pointer` and run with LeakSanitizer + UBSan stacktrace enforcement.
+  - Exercises 500× `stb_config_load_file`/`stb_config_free` transactional reload cycles (valid, invalid, `on_click_*` hooks, `output =`, hex colors), 1,000× `stb_renderer_draw()` mixed-DPI (`1.0`/`1.5`/`2.0`/`3.0`) frames with varied UTF-8/Unicode titles, workspace pills, `PiP`/`Float`/`Max`/`kb_layout` badges, CPU tiers, battery states, brightness, and VPN/network labels, 500× `stb_ipc_parse_state_json()` malformed/long/escape/truncation/`kb_layout` stress cycles, and 500× `stb_sysinfo` probe and safety-guard stress cycles with zero leaks or sanitizer errors.
+- **Defensive Hardening:**
+  - Guarded `stb_renderer_draw()` against non-finite (`NaN`/`Inf`) scale values, added NULL argument checks to `stb_config_load_file()`, and tightened `end`-boundary checks in `find_json_key()` and `parse_json_bool()`.
+
 ## v0.6.1 (2026-12-15)
 - **Security Hardening:**
   - Fixed a potential heap buffer over-read in `get_glyph()` on embedded non-8-bit FreeType bitmaps by adding `FT_LOAD_NO_BITMAP` and validating `pixel_mode == FT_PIXEL_MODE_GRAY`, non-NULL buffer, and `abs(pitch) >= width` before copying rows.

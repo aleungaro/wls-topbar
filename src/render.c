@@ -773,7 +773,7 @@ void stb_renderer_draw(struct stb_renderer *r,
                        int hover_idx,
                        struct stb_hitbox *out_hits, int *out_hit_count) {
     if (!r || !pixels || phys_w <= 0 || phys_h <= 0 || !cfg) return;
-    if (scale <= 0.0) scale = 1.0;
+    if (!isfinite(scale) || scale <= 0.0) scale = 1.0;
     if (out_hit_count) *out_hit_count = 0;
 
     int px_font = (int)llround((double)cfg->font_size * scale);

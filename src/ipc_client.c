@@ -23,9 +23,10 @@ static const char *find_json_key(const char *start, const char *end, const char 
     const char *p = start;
     while (p && p < end) {
         const char *hit = strstr(p, pat);
-        if (!hit || hit >= end) return NULL;
+        if (!hit || hit >= end || hit + plen > end) return NULL;
         const char *val = hit + plen;
         while (val < end && isspace((unsigned char)*val)) val++;
+        if (val >= end) return NULL;
         return val;
     }
     return NULL;
@@ -34,8 +35,8 @@ static const char *find_json_key(const char *start, const char *end, const char 
 static bool parse_json_bool(const char *start, const char *end, const char *key, bool *out) {
     const char *v = find_json_key(start, end, key);
     if (!v) return false;
-    if (strncmp(v, "true", 4) == 0) { *out = true; return true; }
-    if (strncmp(v, "false", 5) == 0) { *out = false; return true; }
+    if (v + 4 <= end && strncmp(v, "true", 4) == 0) { *out = true; return true; }
+    if (v + 5 <= end && strncmp(v, "false", 5) == 0) { *out = false; return true; }
     return false;
 }
 

@@ -1,6 +1,6 @@
 # wls-topbar — Wayland Simple Topbar
 
-**Wayland Simple Topbar**: a minimal, macOS-inspired Wayland top bar written in **C11** (**v0.6.0**) — part of the **Wayland Simple (`wls`)** suite alongside [wls-wm](https://github.com/aleungaro/wls-wm) (Wayland Simple Window Manager) and [wls-term](https://github.com/aleungaro/wls-term) (Wayland Simple Terminal), and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
+**Wayland Simple Topbar**: a minimal, macOS-inspired Wayland top bar written in **C11** (**v0.7.0**) — part of the **Wayland Simple (`wls`)** suite alongside [wls-wm](https://github.com/aleungaro/wls-wm) (Wayland Simple Window Manager) and [wls-term](https://github.com/aleungaro/wls-term) (Wayland Simple Terminal), and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
 
 [Changelog](CHANGELOG.md) · [Man Page](extra/wls-topbar.1) · [License](LICENSE)
 
@@ -36,6 +36,7 @@ makepkg -si
 
 ```bash
 make test                         # Build and run config, IPC JSON, and sysinfo unit tests
+make soak                         # Run ASan + UBSan soak & stress tests (config, renderer, IPC, sysinfo)
 make                              # Build ./build/wls-topbar
 sudo make PREFIX=/usr/local install
 ```
