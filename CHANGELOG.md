@@ -2,6 +2,9 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.9.1 (2026-12-15)
+- **Final Audit Hardening & Benchmarks:** Removed `IN_MODIFY` from parent-directory `status_file` inotify mask (preventing idle wakeup storms in shared directories), required `S_ISREG` in `stb_read_status_file()`, pointed example `status_file` to user-private runtime dir, and added `tests/bench.c` (`make bench`) + `BENCHMARKS.md`.
+
 ## v0.9.0 (2026-12-15)
 - **Horizontal Dirty-Rect `wl_surface_damage_buffer`:**
   - Tracked previous hover hitbox bounds (`prev_hover_x`, `prev_hover_w`), clock bounding box (`clock_x`, `clock_w`), and per-bar dirty flags on `struct stb_bar` alongside physical pixel hitbox spans (`px0`, `px1`).

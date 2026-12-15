@@ -42,7 +42,7 @@ static const char *DEFAULT_CONFIG_TEXT =
     "battery_detailed = true\n"
     "show_kb_layout  = false\n"
     "# output        = DP-1\n"
-    "# status_file   = /tmp/wls-status.txt\n"
+    "# status_file   = /run/user/1000/wls-status.txt\n"
     "\n"
     "# Optional left-click shell hooks (empty = built-in click behavior)\n"
     "# on_click_wifi       = nm-connection-editor\n"

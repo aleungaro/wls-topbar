@@ -2,7 +2,7 @@
 
 **Wayland Simple Topbar**: a minimal, macOS-inspired Wayland top bar written in **C11** (**v0.9.0**) — part of the **Wayland Simple (`wls`)** suite alongside [wls-wm](https://github.com/aleungaro/wls-wm) (Wayland Simple Window Manager) and [wls-term](https://github.com/aleungaro/wls-term) (Wayland Simple Terminal), and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
 
-[Changelog](CHANGELOG.md) · [Man Page](extra/wls-topbar.1) · [License](LICENSE)
+[Benchmarks](BENCHMARKS.md) · [Changelog](CHANGELOG.md) · [Man Page](extra/wls-topbar.1) · [License](LICENSE)
 
 ## Key Features
 
@@ -37,6 +37,7 @@ makepkg -si
 ```bash
 make test                         # Build and run config, IPC JSON, and sysinfo unit tests
 make soak                         # Run ASan + UBSan soak & stress tests (config, renderer, IPC, sysinfo)
+make bench                        # Run -O2 renderer, IPC JSON, damage-rect & sysinfo benchmarks (see BENCHMARKS.md)
 make                              # Build ./build/wls-topbar
 sudo make PREFIX=/usr/local install
 ```

@@ -1048,7 +1048,7 @@ bool stb_read_status_file(const char *path, char *out, size_t cap) {
         int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd >= 0) {
             struct stat st;
-            if (fstat(fd, &st) == 0 && !S_ISDIR(st.st_mode)) {
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
                 size_t limit = cap - 1u;
                 if (limit > 64u) limit = 64u;
                 ssize_t n = read(fd, next, limit);

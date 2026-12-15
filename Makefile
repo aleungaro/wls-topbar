@@ -35,7 +35,7 @@ APP_SRCS := \
 APP_OBJS   := $(patsubst $(SRC)/%.c,$(BUILD)/%.o,$(APP_SRCS))
 PROTO_OBJS := $(patsubst $(BUILD)/%.c,$(BUILD)/%.o,$(PROTO_SRCS))
 
-.PHONY: all clean test soak install uninstall
+.PHONY: all clean test soak bench install uninstall
 
 all: $(BUILD)/wls-topbar
 
@@ -70,6 +70,12 @@ $(BUILD)/test_soak: tests/test_soak.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc
 
 soak: $(BUILD)/test_soak
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ASAN_OPTIONS=detect_leaks=1 ./$(BUILD)/test_soak
+
+$(BUILD)/bench: tests/bench.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/scrolltb.h | $(BUILD)
+	$(CC) $(CFLAGS) tests/bench.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(shell pkg-config --libs freetype2) -lm -o $@
+
+bench: $(BUILD)/bench
+	./$(BUILD)/bench
 
 install: all
 	install -Dm755 $(BUILD)/wls-topbar $(DESTDIR)$(PREFIX)/bin/wls-topbar

@@ -409,7 +409,7 @@ static void setup_status_watch(struct stb_app *app) {
     if (app->status_ifd < 0) return;
 
     uint32_t mask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE |
-                    IN_MOVED_FROM | IN_MODIFY;
+                    IN_MOVED_FROM;
     app->status_wd = inotify_add_watch(app->status_ifd, dir, mask);
     if (app->status_wd < 0) {
         close(app->status_ifd);
