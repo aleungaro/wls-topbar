@@ -1,3 +1,4 @@
+#define _DEFAULT_SOURCE
 #include "scrolltb.h"
 
 #include <ctype.h>
@@ -12,11 +13,13 @@
 #include <time.h>
 #include <unistd.h>
 
-#define GLYPH_CACHE_CAP 512
-#define GLYPH_PROBE_LEN 4u
+#define GLYPH_CACHE_CAP           512
+#define GLYPH_PROBE_LEN           4u
+#define STB_MAX_FONT_SCAN_ENTRIES 2048
 
 struct cached_glyph {
     uint32_t codepoint;
+    int px_size;
     bool bold;
     bool valid;
     int width;
@@ -47,6 +50,10 @@ static inline uint32_t pack_premul(uint8_t r, uint8_t g, uint8_t b, uint8_t a) {
     return ((uint32_t)a << 24) | (pr << 16) | (pg << 8) | pb;
 }
 
+static inline uint32_t div255(uint32_t x) {
+    return (x + 1u + (x >> 8)) >> 8;
+}
+
 static inline void blend_premul(uint32_t *dst, uint32_t sa,
                                 uint32_t sr, uint32_t sg, uint32_t sb) {
     if (sa == 0) return;
@@ -62,10 +69,10 @@ static inline void blend_premul(uint32_t *dst, uint32_t sa,
     uint32_t db = d & 0xFFu;
 
     uint32_t inv = 255u - sa;
-    uint32_t oa = sa + ((da * inv + 127u) / 255u);
-    uint32_t or_ = sr + ((dr * inv + 127u) / 255u);
-    uint32_t og = sg + ((dg * inv + 127u) / 255u);
-    uint32_t ob = sb + ((db * inv + 127u) / 255u);
+    uint32_t oa = sa + div255(da * inv + 127u);
+    uint32_t or_ = sr + div255(dr * inv + 127u);
+    uint32_t og = sg + div255(dg * inv + 127u);
+    uint32_t ob = sb + div255(db * inv + 127u);
     if (oa > 255u) oa = 255u;
     if (or_ > 255u) or_ = 255u;
     if (og > 255u) og = 255u;
@@ -202,20 +209,56 @@ static bool has_font_ext(const char *name) {
            (c1 == 'o' && c2 == 't' && c3 == 'f');
 }
 
-static bool scan_font_dir(const char *dir_path, int depth, char *out, size_t cap) {
+static bool scan_font_dir_rec(const char *dir_path, int depth, int *scanned,
+                              char *out, size_t cap) {
     if (!dir_path || depth > 4 || !out || cap == 0) return false;
+    if (*scanned >= STB_MAX_FONT_SCAN_ENTRIES) return false;
     DIR *dir = opendir(dir_path);
     if (!dir) return false;
 
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         if (ent->d_name[0] == '.') continue;
+        if (++(*scanned) > STB_MAX_FONT_SCAN_ENTRIES) break;
+
+#ifdef DT_REG
+        if (ent->d_type == DT_REG) {
+            if (!has_font_ext(ent->d_name)) continue;
+            char child[512];
+            int n = snprintf(child, sizeof(child), "%s/%s", dir_path, ent->d_name);
+            if (n > 0 && (size_t)n < sizeof(child) && access(child, R_OK) == 0) {
+                snprintf(out, cap, "%s", child);
+                closedir(dir);
+                return true;
+            }
+            continue;
+        }
+        if (ent->d_type == DT_LNK) {
+            /* Never recurse into symlinked directories; allow font file symlinks */
+            if (!has_font_ext(ent->d_name)) continue;
+            char child[512];
+            int n = snprintf(child, sizeof(child), "%s/%s", dir_path, ent->d_name);
+            if (n > 0 && (size_t)n < sizeof(child)) {
+                struct stat st;
+                if (stat(child, &st) == 0 && S_ISREG(st.st_mode) && access(child, R_OK) == 0) {
+                    snprintf(out, cap, "%s", child);
+                    closedir(dir);
+                    return true;
+                }
+            }
+            continue;
+        }
+        if (ent->d_type != DT_DIR && ent->d_type != DT_UNKNOWN) {
+            continue;
+        }
+#endif
+
         char child[512];
         int n = snprintf(child, sizeof(child), "%s/%s", dir_path, ent->d_name);
         if (n < 0 || (size_t)n >= sizeof(child)) continue;
 
         struct stat st;
-        if (stat(child, &st) != 0) continue;
+        if (lstat(child, &st) != 0) continue;
 
         if (S_ISREG(st.st_mode)) {
             if (has_font_ext(ent->d_name) && access(child, R_OK) == 0) {
@@ -224,7 +267,7 @@ static bool scan_font_dir(const char *dir_path, int depth, char *out, size_t cap
                 return true;
             }
         } else if (S_ISDIR(st.st_mode) && depth < 4) {
-            if (scan_font_dir(child, depth + 1, out, cap)) {
+            if (scan_font_dir_rec(child, depth + 1, scanned, out, cap)) {
                 closedir(dir);
                 return true;
             }
@@ -232,6 +275,11 @@ static bool scan_font_dir(const char *dir_path, int depth, char *out, size_t cap
     }
     closedir(dir);
     return false;
+}
+
+static bool scan_font_dir(const char *dir_path, int depth, char *out, size_t cap) {
+    int scanned = 0;
+    return scan_font_dir_rec(dir_path, depth, &scanned, out, cap);
 }
 
 static bool find_home_font(const char *const *rel_candidates, bool allow_scan,
@@ -270,7 +318,6 @@ static void ensure_font_size(struct stb_renderer *r, int px_size) {
     if (px_size > 64) px_size = 64;
     if (r->cur_px_size == px_size) return;
 
-    clear_glyph_cache(r);
     r->cur_px_size = px_size;
 
     if (r->face_reg) {
@@ -425,14 +472,16 @@ static uint32_t utf8_next(const char **sp) {
 }
 
 static const struct cached_glyph *get_glyph(struct stb_renderer *r, uint32_t cp, bool bold) {
-    uint32_t h = (cp * 2654435761u) ^ (bold ? 0x9E3779B9u : 0u);
+    int px_size = r->cur_px_size;
+    uint32_t h = (cp * 2654435761u) ^ ((uint32_t)px_size * 2246822519u) ^
+                 (bold ? 0x9E3779B9u : 0u);
     uint32_t base = (h >> 23) & (GLYPH_CACHE_CAP - 1u);
     struct cached_glyph *empty = NULL;
 
     for (uint32_t i = 0; i < GLYPH_PROBE_LEN; i++) {
         struct cached_glyph *cand = &r->cache[(base + i) & (GLYPH_CACHE_CAP - 1u)];
         if (cand->valid) {
-            if (cand->codepoint == cp && cand->bold == bold) {
+            if (cand->codepoint == cp && cand->px_size == px_size && cand->bold == bold) {
                 return cand;
             }
         } else if (!empty) {
@@ -449,13 +498,21 @@ static const struct cached_glyph *get_glyph(struct stb_renderer *r, uint32_t cp,
     FT_Face face = (bold && r->face_bold) ? r->face_bold : r->face_reg;
     if (!face) return NULL;
 
-    if (FT_Load_Char(face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT) != 0) {
+    if (FT_Load_Char(face, cp, FT_LOAD_RENDER | FT_LOAD_TARGET_LIGHT | FT_LOAD_NO_BITMAP) != 0) {
         return NULL;
     }
 
     FT_GlyphSlot gs = face->glyph;
     int gw = (int)gs->bitmap.width;
     int gh = (int)gs->bitmap.rows;
+
+    if (gw > 0 && gh > 0) {
+        if (gs->bitmap.pixel_mode != FT_PIXEL_MODE_GRAY ||
+            !gs->bitmap.buffer ||
+            (size_t)abs(gs->bitmap.pitch) < (size_t)gw) {
+            return NULL;
+        }
+    }
 
     free(g->bitmap);
     g->bitmap = NULL;
@@ -465,14 +522,16 @@ static const struct cached_glyph *get_glyph(struct stb_renderer *r, uint32_t cp,
             g->valid = false;
             return NULL;
         }
+        size_t pitch = (size_t)abs(gs->bitmap.pitch);
         for (int row = 0; row < gh; row++) {
             memcpy(g->bitmap + (size_t)row * (size_t)gw,
-                   gs->bitmap.buffer + (size_t)row * (size_t)abs(gs->bitmap.pitch),
+                   gs->bitmap.buffer + (size_t)row * pitch,
                    (size_t)gw);
         }
     }
 
     g->codepoint = cp;
+    g->px_size = px_size;
     g->bold = bold;
     g->valid = true;
     g->width = gw;

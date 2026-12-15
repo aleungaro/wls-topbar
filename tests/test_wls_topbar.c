@@ -322,7 +322,7 @@ static void test_sysinfo_safety_and_gating(void) {
     assert(gated.ram_total_gb == 0.0);
     assert(!gated.net_up && !gated.vpn_up && gated.net_iface[0] == '\0');
     assert(!gated.power_scanned && gated.last_bat_ms == 0);
-    assert(!gated.bri_scanned && gated.last_bri_ms == 0);
+    assert(!gated.bri_scanned && gated.last_bri_ms == 0 && gated.bri_max == 0);
     stb_sysinfo_destroy(&gated);
     stb_config_free(&cfg);
 
@@ -334,6 +334,6 @@ int main(void) {
     test_ipc_json_parser();
     test_sysinfo_probes();
     test_sysinfo_safety_and_gating();
-    printf("All wls-topbar v0.6.0 tests passed!\n");
+    printf("All wls-topbar v0.6.1 tests passed!\n");
     return 0;
 }

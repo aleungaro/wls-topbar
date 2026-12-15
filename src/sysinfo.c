@@ -177,11 +177,9 @@ static void read_net(struct stb_sysinfo *si) {
     struct dirent *ent;
     while ((ent = readdir(dir)) != NULL) {
         if (ent->d_name[0] == '.') continue;
-        char devpath[320];
-        snprintf(devpath, sizeof(devpath), "/sys/class/net/%s/device", ent->d_name);
-        bool has_device = (access(devpath, F_OK) == 0);
 
-        enum stb_net_kind kind = stb_classify_net_iface(ent->d_name, has_device);
+        /* Filter ignored and VPN interfaces before calling access() on /device */
+        enum stb_net_kind kind = stb_classify_net_iface(ent->d_name, false);
         if (kind == STB_NET_IGNORED) continue;
 
         if (kind == STB_NET_VPN) {
@@ -190,6 +188,11 @@ static void read_net(struct stb_sysinfo *si) {
             }
             continue;
         }
+
+        char devpath[320];
+        snprintf(devpath, sizeof(devpath), "/sys/class/net/%s/device", ent->d_name);
+        bool has_device = (access(devpath, F_OK) == 0);
+        kind = stb_classify_net_iface(ent->d_name, has_device);
 
         if (!is_net_iface_up(ent->d_name, false)) continue;
 
@@ -438,6 +441,7 @@ static bool is_aux_backlight(const char *name) {
 
 static void scan_backlight(struct stb_sysinfo *si) {
     si->bri_name[0] = '\0';
+    si->bri_max = 0;
     si->bri_scanned = true;
 
     DIR *dir = opendir("/sys/class/backlight");
@@ -470,6 +474,7 @@ static void scan_backlight(struct stb_sysinfo *si) {
 
     if (best_name[0] != '\0') {
         snprintf(si->bri_name, sizeof(si->bri_name), "%.127s", best_name);
+        si->bri_max = best_max;
     }
 }
 
@@ -481,24 +486,20 @@ static bool read_brightness(struct stb_sysinfo *si) {
         scan_backlight(si);
     }
 
-    long long cur = 0, max_v = 0;
+    long long cur = 0;
     bool ok = false;
-    if (si->bri_name[0] != '\0') {
-        ok = read_backlight_ll(si->bri_name, "brightness", &cur) &&
-             read_backlight_ll(si->bri_name, "max_brightness", &max_v) &&
-             max_v > 0;
+    if (si->bri_name[0] != '\0' && si->bri_max > 0) {
+        ok = read_backlight_ll(si->bri_name, "brightness", &cur);
         if (!ok) {
             /* Device disappeared or read error: re-scan once */
             scan_backlight(si);
-            if (si->bri_name[0] != '\0') {
-                ok = read_backlight_ll(si->bri_name, "brightness", &cur) &&
-                     read_backlight_ll(si->bri_name, "max_brightness", &max_v) &&
-                     max_v > 0;
+            if (si->bri_name[0] != '\0' && si->bri_max > 0) {
+                ok = read_backlight_ll(si->bri_name, "brightness", &cur);
             }
         }
     }
 
-    int pct = ok ? stb_brightness_pct(cur, max_v) : -1;
+    int pct = ok ? stb_brightness_pct(cur, si->bri_max) : -1;
     if (pct < 0) {
         si->has_brightness = false;
         si->brightness_pct = 0;

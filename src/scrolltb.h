@@ -182,6 +182,7 @@ struct stb_sysinfo {
     uint64_t last_bri_ms;
     bool bri_scanned;
     char bri_name[128];
+    long long bri_max;
 
     int bri_fd;
     pid_t bri_pid;

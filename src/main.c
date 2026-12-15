@@ -254,6 +254,15 @@ static void spawn_shell_hook(struct stb_app *app, const char *cmd) {
     if (!app || !cmd || cmd[0] == '\0') return;
     reap_hook_pids(app);
 
+    int slot = -1;
+    for (int i = 0; i < STB_MAX_HOOK_PIDS; i++) {
+        if (app->hook_pids[i] <= 0) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot < 0) return;
+
     int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
     posix_spawn_file_actions_t fa;
     if (posix_spawn_file_actions_init(&fa) != 0) {
@@ -291,17 +300,20 @@ static void spawn_shell_hook(struct stb_app *app, const char *cmd) {
     if (devnull >= 0) close(devnull);
 
     if (rc == 0 && pid > 0) {
-        for (int i = 0; i < STB_MAX_HOOK_PIDS; i++) {
-            if (app->hook_pids[i] <= 0) {
-                app->hook_pids[i] = pid;
-                break;
-            }
-        }
+        app->hook_pids[slot] = pid;
     }
+}
+
+static bool opt_str_eq(const char *a, const char *b) {
+    if (a == b) return true;
+    if (!a || !b) return false;
+    return strcmp(a, b) == 0;
 }
 
 static void reload_config(struct stb_app *app) {
     int old_height = app->config.height;
+    char *old_font = app->config.font_path ? strdup(app->config.font_path) : NULL;
+    char *old_bold = app->config.font_bold_path ? strdup(app->config.font_bold_path) : NULL;
     bool loaded = false;
     if (app->config.path && app->config.path[0] != '\0') {
         loaded = stb_config_load_file(&app->config, app->config.path);
@@ -316,14 +328,23 @@ static void reload_config(struct stb_app *app) {
         }
     }
     if (!loaded) {
+        free(old_font);
+        free(old_bold);
         fprintf(stderr, "[wls-topbar] SIGHUP config reload failed, keeping previous config\n");
         return;
     }
 
-    struct stb_renderer *new_r = stb_renderer_create(&app->config);
-    if (new_r) {
-        stb_renderer_destroy(app->renderer);
-        app->renderer = new_r;
+    bool font_changed = !opt_str_eq(old_font, app->config.font_path) ||
+                        !opt_str_eq(old_bold, app->config.font_bold_path);
+    free(old_font);
+    free(old_bold);
+
+    if (font_changed || !app->renderer) {
+        struct stb_renderer *new_r = stb_renderer_create(&app->config);
+        if (new_r) {
+            stb_renderer_destroy(app->renderer);
+            app->renderer = new_r;
+        }
     }
 
     sync_bars_for_outputs(app);
@@ -588,6 +609,15 @@ static void update_hover(struct stb_bar *bar, bool inside, double x) {
     if (next != bar->hover_idx) {
         bar->hover_idx = next;
         bar->needs_redraw = true;
+        if (next >= 0 && next < bar->hit_count &&
+            bar->hits[next].kind == STB_HIT_VOLUME &&
+            bar->app && bar->app->config.show_volume) {
+            uint64_t now = monotonic_ms();
+            if (now - bar->app->last_vol_probe_ms >= 2000u) {
+                bar->app->last_vol_probe_ms = now;
+                stb_sysinfo_probe_volume_async(&bar->app->sys);
+            }
+        }
     }
 }
 
@@ -604,13 +634,6 @@ static void on_ptr_enter(void *data, struct wl_pointer *ptr, uint32_t serial,
     app->ptr_x = wl_fixed_to_double(sx);
     app->ptr_y = wl_fixed_to_double(sy);
     update_hover(bar, true, app->ptr_x);
-    if (app->config.show_volume) {
-        uint64_t now = monotonic_ms();
-        if (now - app->last_vol_probe_ms >= 2000u) {
-            app->last_vol_probe_ms = now;
-            stb_sysinfo_probe_volume_async(&app->sys);
-        }
-    }
 }
 
 static void on_ptr_leave(void *data, struct wl_pointer *ptr, uint32_t serial,
@@ -1431,7 +1454,10 @@ int main(int argc, char **argv) {
                 if (stb_sysinfo_poll_brightness(&app.sys)) {
                     mark_all_bars_redraw(&app);
                 }
-                if (now_ms - app.last_sys_update_ms >= 1900u) {
+                int poll_sec = app.config.cpu_interval >= 1 ? app.config.cpu_interval : 5;
+                uint64_t poll_ms = (uint64_t)poll_sec * 1000u;
+                uint64_t sys_thresh = poll_ms > 200u ? (poll_ms - 200u) : poll_ms;
+                if (now_ms - app.last_sys_update_ms >= sys_thresh) {
                     app.last_sys_update_ms = now_ms;
                     stb_sysinfo_update(&app.sys, &app.config, false, false);
                 }

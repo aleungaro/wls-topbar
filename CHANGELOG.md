@@ -2,6 +2,16 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.6.1 (2026-12-15)
+- **Security Hardening:**
+  - Fixed a potential heap buffer over-read in `get_glyph()` on embedded non-8-bit FreeType bitmaps by adding `FT_LOAD_NO_BITMAP` and validating `pixel_mode == FT_PIXEL_MODE_GRAY`, non-NULL buffer, and `abs(pitch) >= width` before copying rows.
+  - Hardened `scan_font_dir()` fallback font discovery to check `d_type == DT_REG` and font extension before `stat()`, use `lstat()` so symlinked directories are never traversed, and cap total scanned entries at 2048.
+  - Checked for a free slot in `hook_pids[]` before calling `posix_spawnp()` in `spawn_shell_hook()` so child PIDs are never dropped unreaped.
+- **Performance & Power Efficiency:**
+  - Eliminated mixed-DPI glyph cache thrashing across multi-output bars by keying the FreeType glyph cache on `(codepoint, px_size, bold)` instead of flushing the cache on every output scale switch.
+  - Reduced polling and spawn overhead: `read_net()` now filters ignored/VPN interfaces before calling `access()` on `/sys/class/net/<if>/device`, `scan_backlight()` caches `max_brightness` (`bri_max`), `read_mem()`/`read_net()` are gated on `cpu_interval` even when `show_seconds = true`, and `wpctl` is probed on `STB_HIT_VOLUME` hover/interaction (plus `SIGUSR1` and 60 s fallback) rather than every bar pointer-enter.
+  - Skipped destroying and recreating the FreeType renderer on `SIGHUP` when `font_path` and `font_bold_path` are unchanged, and replaced `/ 255u` divisions in `blend_premul()` with exact shift-add arithmetic.
+
 ## v0.6.0 (2026-12-14)
 - **Output Hotplug Survival & Multi-Output Layer Surfaces:** Refactored per-output bar state into `struct stb_bar` attached to each tracked `wl_output`. `on_layer_closed` now cleanly tears down only the affected bar instead of exiting; multi-output bars spawn automatically across all outputs (or hotplugged outputs matching `-o`/`output = <name>`), pointer events route by focused `wl_surface`, and `SIGHUP` reloads all active bars.
 - **Non-Arch Font Discovery Fallback:** Expanded `REG_FONTS` / `BOLD_FONTS` with Debian/Ubuntu, Fedora, and `~/.local/share/fonts` paths plus a bounded (max depth 4) recursive `.ttf`/`.otf` scan under `/usr/share/fonts`.
