@@ -1,6 +1,7 @@
 #ifndef SCROLLTB_H
 #define SCROLLTB_H
 
+#include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -256,7 +257,50 @@ struct stb_hitbox {
     enum stb_hit_kind kind;
     int index;       /* Workspace index for STB_HIT_WORKSPACE */
     int x0, x1;      /* Logical horizontal span [x0, x1) */
+    int px0, px1;    /* Physical pixel horizontal span [px0, px1) */
 };
+
+/* Compute clamped horizontal damage union [out_x, out_x + out_w) in [0, max_w]
+ * of two physical-pixel spans [ax, ax + aw) and [bx, bx + bw), expanded by
+ * `pad` pixels on each side (for rounded-rect AA bleed). Spans with width <= 0
+ * are treated as empty. Returns true iff out_w > 0. */
+static inline bool stb_damage_union_x(int ax, int aw, int bx, int bw,
+                                      int pad, int max_w,
+                                      int *out_x, int *out_w) {
+    if (out_x) *out_x = 0;
+    if (out_w) *out_w = 0;
+    if (max_w <= 0) return false;
+    if (pad < 0) pad = 0;
+
+    bool has_a = (aw > 0);
+    bool has_b = (bw > 0);
+    if (!has_a && !has_b) return false;
+
+    int x0, x1;
+    if (has_a && has_b) {
+        int a1 = (ax > INT_MAX - aw) ? INT_MAX : ax + aw;
+        int b1 = (bx > INT_MAX - bw) ? INT_MAX : bx + bw;
+        x0 = ax < bx ? ax : bx;
+        x1 = a1 > b1 ? a1 : b1;
+    } else if (has_a) {
+        x0 = ax;
+        x1 = (ax > INT_MAX - aw) ? INT_MAX : ax + aw;
+    } else {
+        x0 = bx;
+        x1 = (bx > INT_MAX - bw) ? INT_MAX : bx + bw;
+    }
+
+    x0 = (x0 < INT_MIN + pad) ? INT_MIN : x0 - pad;
+    x1 = (x1 > INT_MAX - pad) ? INT_MAX : x1 + pad;
+
+    if (x0 < 0) x0 = 0;
+    if (x1 > max_w) x1 = max_w;
+    if (x1 <= x0) return false;
+
+    if (out_x) *out_x = x0;
+    if (out_w) *out_w = x1 - x0;
+    return true;
+}
 
 /* ---------- Renderer (FreeType + Premultiplied BGRA8888 SHM) ---------- */
 
@@ -270,7 +314,7 @@ void stb_renderer_draw(struct stb_renderer *r,
                        const struct stb_config *cfg,
                        const struct stb_wm_state *wm,
                        const struct stb_sysinfo *sys,
-                       bool show_seconds,
+                       const char *clock_str,
                        bool show_cpu_pct,
                        bool bat_detailed,
                        int hover_idx,

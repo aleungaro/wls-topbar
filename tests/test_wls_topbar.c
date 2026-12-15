@@ -448,12 +448,64 @@ static void test_clock_and_status_file(void) {
     printf("[PASS] wls-topbar clock_format seconds splicing & UTF-8 safe status_file reader\n");
 }
 
+static void test_damage_union_x(void) {
+    int x = -1, w = -1;
+
+    /* Both spans empty -> false */
+    assert(!stb_damage_union_x(10, 0, 20, 0, 2, 1920, &x, &w));
+    assert(x == 0 && w == 0);
+    assert(!stb_damage_union_x(10, -5, 20, -3, 2, 1920, &x, &w));
+
+    /* Zero / negative max_w -> false */
+    assert(!stb_damage_union_x(10, 50, 0, 0, 2, 0, &x, &w));
+    assert(!stb_damage_union_x(10, 50, 0, 0, 2, -100, &x, &w));
+
+    /* Single span (hover enter / leave or clock-only damage) with AA pad */
+    assert(stb_damage_union_x(100, 60, 0, 0, 2, 1920, &x, &w));
+    assert(x == 98 && w == 64);
+    assert(stb_damage_union_x(0, 0, 880, 160, 2, 1920, &x, &w));
+    assert(x == 878 && w == 164);
+
+    /* Disjoint union (left -> right and right -> left) */
+    assert(stb_damage_union_x(100, 50, 300, 80, 2, 1920, &x, &w));
+    assert(x == 98 && w == 284); /* [98, 382) */
+    assert(stb_damage_union_x(300, 80, 100, 50, 2, 1920, &x, &w));
+    assert(x == 98 && w == 284);
+
+    /* Overlapping spans */
+    assert(stb_damage_union_x(100, 80, 140, 80, 0, 1920, &x, &w));
+    assert(x == 100 && w == 120);
+
+    /* Clamping at left (0) and right (max_w) boundaries */
+    assert(stb_damage_union_x(1, 20, 0, 0, 4, 1920, &x, &w));
+    assert(x == 0 && w == 25);
+    assert(stb_damage_union_x(1900, 20, 0, 0, 4, 1920, &x, &w));
+    assert(x == 1896 && w == 24);
+    assert(stb_damage_union_x(-10, 30, 1910, 40, 2, 1920, &x, &w));
+    assert(x == 0 && w == 1920);
+
+    /* Completely out-of-bounds spans -> false */
+    assert(!stb_damage_union_x(-100, 20, 0, 0, 2, 1920, &x, &w));
+    assert(!stb_damage_union_x(2000, 50, 0, 0, 2, 1920, &x, &w));
+
+    /* Negative pad treated as 0; INT_MAX/INT_MIN overflow-safe */
+    assert(stb_damage_union_x(50, 30, 0, 0, -5, 1920, &x, &w));
+    assert(x == 50 && w == 30);
+    assert(stb_damage_union_x(INT_MAX - 5, 20, 10, 20, 4, 1920, &x, &w));
+    assert(x == 6 && w == 1914);
+    assert(stb_damage_union_x(INT_MIN + 2, 10, 0, 20, 4, 1920, &x, &w));
+    assert(x == 0 && w == 24);
+
+    printf("[PASS] wls-topbar horizontal dirty-rect union & clamping helper\n");
+}
+
 int main(void) {
     test_config_parser();
     test_ipc_json_parser();
     test_sysinfo_probes();
     test_sysinfo_safety_and_gating();
     test_clock_and_status_file();
-    printf("All wls-topbar v0.8.0 tests passed!\n");
+    test_damage_union_x();
+    printf("All wls-topbar v0.9.0 tests passed!\n");
     return 0;
 }

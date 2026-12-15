@@ -2,6 +2,16 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.9.0 (2026-12-15)
+- **Horizontal Dirty-Rect `wl_surface_damage_buffer`:**
+  - Tracked previous hover hitbox bounds (`prev_hover_x`, `prev_hover_w`), clock bounding box (`clock_x`, `clock_w`), and per-bar dirty flags on `struct stb_bar` alongside physical pixel hitbox spans (`px0`, `px1`).
+  - Hover-only redraws now compute the clamped physical-pixel horizontal union (`stb_damage_union_x()`) of the old and new hover hitboxes and submit `(dmg_x, 0, dmg_w, phys_h)` to `wl_surface_damage_buffer()` instead of full-bar damage.
+  - Clock-only ticks (identical non-clock snapshot fields and unchanged clock width) submit minimal horizontal clock damage, always falling back to full-bar damage on first frame, resize, or layout change.
+- **Corner-Only Analytical SDF in `fill_rounded_rect()`:**
+  - Split `fill_rounded_rect()` into fast `fill_rect()` calls for the central horizontal band and top/bottom interior strips with 1D edge anti-aliasing, executing the `double` SDF + `sqrt()` loop only on the 4 `r × r` corner quadrants.
+- **Single Clock Formatting per Render/Snap Cycle:**
+  - Formatted the clock string once per render/snap cycle in `main.c` and passed it directly into `stb_renderer_draw()`, avoiding duplicate `localtime_r`/`strftime` calls across multi-output bars.
+
 ## v0.8.0 (2026-12-15)
 - **Cross-Stack `wls-wm` Synergies:**
   - Made the `kb_layout` pill interactive (`STB_HIT_KB_LAYOUT`) with hover capsule highlight and left-click sending `action switch-kb-layout` over `wls-wm` IPC (or running optional `on_click_kb_layout` if configured).

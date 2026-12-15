@@ -276,9 +276,11 @@ static void soak_renderer_draw(void) {
 
         int hit_count = -1;
         int hover_idx = (i % 14) - 1;
+        char clock_str[64];
+        stb_format_clock(&cfg, (i % 2) == 0, clock_str, sizeof(clock_str));
         stb_renderer_draw(r, pixels, phys_w, phys_h, scale,
                           &cfg, &wm, &sys,
-                          (i % 2) == 0,
+                          clock_str,
                           (i % 3) == 0,
                           (i % 2) == 1,
                           hover_idx,
@@ -287,6 +289,7 @@ static void soak_renderer_draw(void) {
         assert(hit_count >= 0 && hit_count <= STB_MAX_HITBOXES);
         for (int h = 0; h < hit_count; h++) {
             assert(hits[h].x0 <= hits[h].x1);
+            assert(hits[h].px0 <= hits[h].px1);
             if (!wm.connected) {
                 assert(hits[h].kind != STB_HIT_BRAND && hits[h].kind != STB_HIT_TITLE);
             }
@@ -294,12 +297,12 @@ static void soak_renderer_draw(void) {
     }
 
     /* Edge-case draws: degenerate dimensions, invalid/NaN scales, NULL optional pointers */
-    stb_renderer_draw(r, pixels, 1, 1, 0.0, &cfg, NULL, NULL, false, false, false, -1, NULL, NULL);
-    stb_renderer_draw(r, pixels, 16, 16, -2.0, &cfg, NULL, NULL, true, true, true, 0, NULL, NULL);
-    stb_renderer_draw(r, pixels, 16, 16, NAN, &cfg, NULL, NULL, true, true, true, 0, NULL, NULL);
-    stb_renderer_draw(r, pixels, 16, 16, INFINITY, &cfg, NULL, NULL, true, true, true, 0, NULL, NULL);
-    stb_renderer_draw(r, pixels, 0, 30, 1.0, &cfg, NULL, NULL, false, false, false, -1, NULL, NULL);
-    stb_renderer_draw(NULL, pixels, 100, 30, 1.0, &cfg, NULL, NULL, false, false, false, -1, NULL, NULL);
+    stb_renderer_draw(r, pixels, 1, 1, 0.0, &cfg, NULL, NULL, NULL, false, false, -1, NULL, NULL);
+    stb_renderer_draw(r, pixels, 16, 16, -2.0, &cfg, NULL, NULL, "12:00", true, true, 0, NULL, NULL);
+    stb_renderer_draw(r, pixels, 16, 16, NAN, &cfg, NULL, NULL, "12:00:00", true, true, 0, NULL, NULL);
+    stb_renderer_draw(r, pixels, 16, 16, INFINITY, &cfg, NULL, NULL, NULL, true, true, 0, NULL, NULL);
+    stb_renderer_draw(r, pixels, 0, 30, 1.0, &cfg, NULL, NULL, "12:00", false, false, -1, NULL, NULL);
+    stb_renderer_draw(NULL, pixels, 100, 30, 1.0, &cfg, NULL, NULL, "12:00", false, false, -1, NULL, NULL);
 
     /* Clear borrowed string pointers before stb_config_free */
     cfg.on_click_wifi = NULL;
@@ -504,6 +507,6 @@ int main(void) {
     soak_renderer_draw();
     soak_ipc_parser();
     soak_sysinfo();
-    printf("All wls-topbar v0.8.0 ASan+UBSan soak tests passed!\n");
+    printf("All wls-topbar v0.9.0 ASan+UBSan soak tests passed!\n");
     return 0;
 }

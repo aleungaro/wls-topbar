@@ -124,38 +124,26 @@ static void fill_rect(uint32_t *px, int bw, int bh,
     }
 }
 
-static void fill_rounded_rect(uint32_t *px, int bw, int bh,
-                              double x, double y, double w, double h,
-                              double radius, struct stb_color col) {
-    if (w <= 0.0 || h <= 0.0 || col.a == 0) return;
-    double hw = w * 0.5;
-    double hh = h * 0.5;
-    double r = radius;
-    if (r > hw) r = hw;
-    if (r > hh) r = hh;
-    double cx = x + hw;
-    double cy = y + hh;
+static void fill_rounded_sdf_region(uint32_t *px, int bw, int bh,
+                                    int qx0, int qy0, int qx1, int qy1,
+                                    double cx, double cy, double hw, double hh,
+                                    double r, struct stb_color col,
+                                    uint32_t full_sa, uint32_t full_sr,
+                                    uint32_t full_sg, uint32_t full_sb) {
+    if (qx0 < 0) qx0 = 0;
+    if (qy0 < 0) qy0 = 0;
+    if (qx1 > bw) qx1 = bw;
+    if (qy1 > bh) qy1 = bh;
+    if (qx0 >= qx1 || qy0 >= qy1) return;
 
-    int x0 = (int)floor(x - 1.0);
-    int y0 = (int)floor(y - 1.0);
-    int x1 = (int)ceil(x + w + 1.0);
-    int y1 = (int)ceil(y + h + 1.0);
-    if (x0 < 0) x0 = 0;
-    if (y0 < 0) y0 = 0;
-    if (x1 > bw) x1 = bw;
-    if (y1 > bh) y1 = bh;
-
-    uint32_t full_sa = col.a;
-    uint32_t full_sr = ((uint32_t)col.r * full_sa + 127u) / 255u;
-    uint32_t full_sg = ((uint32_t)col.g * full_sa + 127u) / 255u;
-    uint32_t full_sb = ((uint32_t)col.b * full_sa + 127u) / 255u;
-
-    for (int py = y0; py < y1; py++) {
-        double dy = fabs(((double)py + 0.5) - cy) - (hh - r);
+    double inner_x = hw - r;
+    double inner_y = hh - r;
+    for (int py = qy0; py < qy1; py++) {
+        double dy = fabs(((double)py + 0.5) - cy) - inner_y;
         if (dy >= r + 0.75) continue;
         uint32_t *row = px + py * bw;
-        for (int pxi = x0; pxi < x1; pxi++) {
-            double dx = fabs(((double)pxi + 0.5) - cx) - (hw - r);
+        for (int pxi = qx0; pxi < qx1; pxi++) {
+            double dx = fabs(((double)pxi + 0.5) - cx) - inner_x;
             double dist;
             if (dx <= 0.0 && dy <= 0.0) {
                 dist = (dx > dy ? dx : dy) - r;
@@ -176,6 +164,150 @@ static void fill_rounded_rect(uint32_t *px, int bw, int bh,
             }
         }
     }
+}
+
+static void fill_rounded_rect(uint32_t *px, int bw, int bh,
+                              double x, double y, double w, double h,
+                              double radius, struct stb_color col) {
+    if (w <= 0.0 || h <= 0.0 || col.a == 0) return;
+    double hw = w * 0.5;
+    double hh = h * 0.5;
+    double r = radius;
+    if (r < 0.0) r = 0.0;
+    if (r > hw) r = hw;
+    if (r > hh) r = hh;
+    double cx = x + hw;
+    double cy = y + hh;
+
+    int x0 = (int)floor(x - 1.0);
+    int y0 = (int)floor(y - 1.0);
+    int x1 = (int)ceil(x + w + 1.0);
+    int y1 = (int)ceil(y + h + 1.0);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > bw) x1 = bw;
+    if (y1 > bh) y1 = bh;
+    if (x0 >= x1 || y0 >= y1) return;
+
+    uint32_t full_sa = col.a;
+    uint32_t full_sr = ((uint32_t)col.r * full_sa + 127u) / 255u;
+    uint32_t full_sg = ((uint32_t)col.g * full_sa + 127u) / 255u;
+    uint32_t full_sb = ((uint32_t)col.b * full_sa + 127u) / 255u;
+
+    /* Integer bounds for full-coverage straight edges (dist <= -0.75) and
+     * corner-free interior strips (dx <= 0 / dy <= 0). */
+    int fx0 = (int)ceil(x + 0.25);
+    int fx1 = (int)floor(x + w - 1.25) + 1;
+    int fy0 = (int)ceil(y + 0.25);
+    int fy1 = (int)floor(y + h - 1.25) + 1;
+
+    int ix0 = (int)ceil(x + r - 0.5);
+    int ix1 = (int)floor(x + w - r - 0.5) + 1;
+    int iy0 = (int)ceil(y + r - 0.5);
+    int iy1 = (int)floor(y + h - r - 0.5) + 1;
+
+    if (ix0 < fx0) ix0 = fx0;
+    if (ix1 > fx1) ix1 = fx1;
+    if (iy0 < fy0) iy0 = fy0;
+    if (iy1 > fy1) iy1 = fy1;
+
+    if (fx0 < x0) fx0 = x0;
+    if (fx0 > x1) fx0 = x1;
+    if (fx1 < x0) fx1 = x0;
+    if (fx1 > x1) fx1 = x1;
+    if (ix0 < x0) ix0 = x0;
+    if (ix0 > x1) ix0 = x1;
+    if (ix1 < x0) ix1 = x0;
+    if (ix1 > x1) ix1 = x1;
+
+    if (fy0 < y0) fy0 = y0;
+    if (fy0 > y1) fy0 = y1;
+    if (fy1 < y0) fy1 = y0;
+    if (fy1 > y1) fy1 = y1;
+    if (iy0 < y0) iy0 = y0;
+    if (iy0 > y1) iy0 = y1;
+    if (iy1 < y0) iy1 = y0;
+    if (iy1 > y1) iy1 = y1;
+
+    /* Small shapes / circles with no flat interior: run SDF directly */
+    if (ix0 >= ix1 || iy0 >= iy1 || fx0 >= fx1 || fy0 >= fy1) {
+        fill_rounded_sdf_region(px, bw, bh, x0, y0, x1, y1,
+                                cx, cy, hw, hh, r, col,
+                                full_sa, full_sr, full_sg, full_sb);
+        return;
+    }
+
+    /* 1. Central horizontal band [iy0, iy1): fast fill_rect + 1D left/right AA */
+    fill_rect(px, bw, bh, fx0, iy0, fx1 - fx0, iy1 - iy0, col);
+    for (int side = 0; side < 2; side++) {
+        int sx0 = (side == 0) ? x0 : fx1;
+        int sx1 = (side == 0) ? fx0 : x1;
+        for (int pxi = sx0; pxi < sx1; pxi++) {
+            double dist = fabs(((double)pxi + 0.5) - cx) - hw;
+            if (dist >= 0.75) continue;
+            uint32_t sa, sr, sg, sb;
+            if (dist <= -0.75) {
+                sa = full_sa; sr = full_sr; sg = full_sg; sb = full_sb;
+            } else {
+                double t = (0.75 - dist) / 1.5;
+                uint8_t cov = (uint8_t)(t * 255.0 + 0.5);
+                sa = ((uint32_t)col.a * (uint32_t)cov + 127u) / 255u;
+                if (sa == 0) continue;
+                sr = ((uint32_t)col.r * sa + 127u) / 255u;
+                sg = ((uint32_t)col.g * sa + 127u) / 255u;
+                sb = ((uint32_t)col.b * sa + 127u) / 255u;
+            }
+            for (int py = iy0; py < iy1; py++) {
+                blend_premul(&px[py * bw + pxi], sa, sr, sg, sb);
+            }
+        }
+    }
+
+    /* 2. Top & bottom interior strips [ix0, ix1): fast fill_rect + 1D top/bottom AA */
+    if (fy0 < iy0) {
+        fill_rect(px, bw, bh, ix0, fy0, ix1 - ix0, iy0 - fy0, col);
+    }
+    if (iy1 < fy1) {
+        fill_rect(px, bw, bh, ix0, iy1, ix1 - ix0, fy1 - iy1, col);
+    }
+    for (int side = 0; side < 2; side++) {
+        int sy0 = (side == 0) ? y0 : fy1;
+        int sy1 = (side == 0) ? fy0 : y1;
+        for (int py = sy0; py < sy1; py++) {
+            double dist = fabs(((double)py + 0.5) - cy) - hh;
+            if (dist >= 0.75) continue;
+            uint32_t sa, sr, sg, sb;
+            if (dist <= -0.75) {
+                sa = full_sa; sr = full_sr; sg = full_sg; sb = full_sb;
+            } else {
+                double t = (0.75 - dist) / 1.5;
+                uint8_t cov = (uint8_t)(t * 255.0 + 0.5);
+                sa = ((uint32_t)col.a * (uint32_t)cov + 127u) / 255u;
+                if (sa == 0) continue;
+                sr = ((uint32_t)col.r * sa + 127u) / 255u;
+                sg = ((uint32_t)col.g * sa + 127u) / 255u;
+                sb = ((uint32_t)col.b * sa + 127u) / 255u;
+            }
+            uint32_t *row = px + py * bw;
+            for (int pxi = ix0; pxi < ix1; pxi++) {
+                blend_premul(&row[pxi], sa, sr, sg, sb);
+            }
+        }
+    }
+
+    /* 3. Analytical SDF + sqrt() ONLY on the 4 corner quadrants */
+    fill_rounded_sdf_region(px, bw, bh, x0, y0, ix0, iy0,
+                            cx, cy, hw, hh, r, col,
+                            full_sa, full_sr, full_sg, full_sb);
+    fill_rounded_sdf_region(px, bw, bh, ix1, y0, x1, iy0,
+                            cx, cy, hw, hh, r, col,
+                            full_sa, full_sr, full_sg, full_sb);
+    fill_rounded_sdf_region(px, bw, bh, x0, iy1, ix0, y1,
+                            cx, cy, hw, hh, r, col,
+                            full_sa, full_sr, full_sg, full_sb);
+    fill_rounded_sdf_region(px, bw, bh, ix1, iy1, x1, y1,
+                            cx, cy, hw, hh, r, col,
+                            full_sa, full_sr, full_sg, full_sb);
 }
 
 static void fill_circle(uint32_t *px, int bw, int bh,
@@ -645,6 +777,8 @@ static void add_hitbox(struct stb_hitbox *hits, int *cnt, double scale,
         .index = idx,
         .x0 = (int)llround((double)px0 / scale),
         .x1 = (int)llround((double)px1 / scale),
+        .px0 = px0,
+        .px1 = px1,
     };
     (*cnt)++;
 }
@@ -776,7 +910,7 @@ void stb_renderer_draw(struct stb_renderer *r,
                        const struct stb_config *cfg,
                        const struct stb_wm_state *wm,
                        const struct stb_sysinfo *sys,
-                       bool show_seconds,
+                       const char *clock_str,
                        bool show_cpu_pct,
                        bool bat_detailed,
                        int hover_idx,
@@ -806,9 +940,13 @@ void stb_renderer_draw(struct stb_renderer *r,
 
     /* 2. CENTER ZONE: Calm macOS Date & Clock */
     char clock_buf[64] = { 0 };
-    stb_format_clock(cfg, show_seconds, clock_buf, sizeof(clock_buf));
+    const char *clock_txt = clock_str;
+    if (!clock_txt) {
+        stb_format_clock(cfg, cfg->clock_seconds, clock_buf, sizeof(clock_buf));
+        clock_txt = clock_buf;
+    }
 
-    int clock_tw = measure_text(r, clock_buf, true);
+    int clock_tw = measure_text(r, clock_txt, true);
     int clock_pad = (int)llround(10.0 * scale);
     int clock_x0 = (phys_w - clock_tw) / 2 - clock_pad;
     int clock_x1 = (phys_w + clock_tw) / 2 + clock_pad;
@@ -819,7 +957,7 @@ void stb_renderer_draw(struct stb_renderer *r,
                           pill_r, cfg->hover_color);
     }
     draw_text(r, pixels, phys_w, phys_h, (phys_w - clock_tw) / 2, baseline,
-              clock_buf, true, cfg->fg_color, phys_w);
+              clock_txt, true, cfg->fg_color, phys_w);
     add_hitbox(out_hits, out_hit_count, scale, STB_HIT_CLOCK, 0, clock_x0, clock_x1);
 
     /* 3. LEFT ZONE: Brand glyph + macOS Active App Name + Workspace Pills + Window Title */
