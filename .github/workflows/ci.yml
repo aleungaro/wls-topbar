@@ -33,6 +33,7 @@ jobs:
             libwayland-dev \
             libwayland-bin \
             libfreetype-dev \
+            fonts-dejavu-core \
             groff \
             shellcheck
 
@@ -55,11 +56,15 @@ jobs:
       - name: Run unit tests
         run: make test
 
+      - name: Run ASan + UBSan soak tests
+        run: make soak
+
       - name: Verify staged install
         run: |
           make DESTDIR=/tmp/wls-topbar-stage PREFIX=/usr install
           test -x /tmp/wls-topbar-stage/usr/bin/wls-topbar
           test -f /tmp/wls-topbar-stage/usr/share/man/man1/wls-topbar.1
+          test -f /tmp/wls-topbar-stage/usr/lib/systemd/user/wls-topbar.service
           test -f /tmp/wls-topbar-stage/usr/share/wls-topbar/config.conf
           test -f /tmp/wls-topbar-stage/usr/share/licenses/wls-topbar/LICENSE
           rm -rf /tmp/wls-topbar-stage

@@ -1,0 +1,175 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Verify release tag and version metadata
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+
+          PKGBUILD_VERSION="$(awk -F'=' '/^pkgver=/{print $2; exit}' extra/PKGBUILD)"
+          SRCINFO_VERSION="$(awk -F' = ' '/^[[:space:]]*pkgver = /{print $2; exit}' extra/.SRCINFO)"
+          if [[ -z "$PKGBUILD_VERSION" || -z "$SRCINFO_VERSION" ]]; then
+            echo "Failed to parse version from extra/PKGBUILD ('$PKGBUILD_VERSION') or extra/.SRCINFO ('$SRCINFO_VERSION')" >&2
+            exit 1
+          fi
+          if [[ "$PKGBUILD_VERSION" != "$SRCINFO_VERSION" ]]; then
+            echo "Version drift: extra/PKGBUILD='$PKGBUILD_VERSION' vs extra/.SRCINFO='$SRCINFO_VERSION'" >&2
+            exit 1
+          fi
+
+          if [[ "$EVENT_NAME" == "workflow_dispatch" ]]; then
+            TAG="v${PKGBUILD_VERSION}"
+            HEAD_SHA="$(git rev-parse HEAD)"
+            if ! TAG_SHA="$(git rev-parse --verify --quiet "refs/tags/${TAG}^{commit}")"; then
+              echo "Tag verification failed: refs/tags/${TAG} does not exist locally" >&2
+              exit 1
+            fi
+            if [[ "$HEAD_SHA" != "$TAG_SHA" ]]; then
+              echo "Tag mismatch on workflow_dispatch: HEAD (${HEAD_SHA}) != refs/tags/${TAG} (${TAG_SHA})" >&2
+              exit 1
+            fi
+          else
+            TAG="$REF_NAME"
+          fi
+
+          if [[ "$TAG" != "v${PKGBUILD_VERSION}" ]]; then
+            echo "Tag mismatch: TAG='${TAG}' does not match extra/PKGBUILD 'v${PKGBUILD_VERSION}'" >&2
+            exit 1
+          fi
+
+          echo "TAG=${TAG}" >> "$GITHUB_ENV"
+          echo "PKGVER=${PKGBUILD_VERSION}" >> "$GITHUB_ENV"
+          echo "Release tag verified: ${TAG}"
+
+      - name: Install build and validation dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            gcc \
+            make \
+            pkg-config \
+            libwayland-dev \
+            libwayland-bin \
+            libfreetype-dev \
+            fonts-dejavu-core \
+            groff \
+            shellcheck
+
+      - name: Validate packaging, man page, and systemd unit
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          bash -n extra/PKGBUILD
+          shellcheck -s bash -e SC2034,SC2154 extra/PKGBUILD
+
+          GROFF_WARNINGS="$(groff -man -Tutf8 -ww -z extra/wls-topbar.1 2>&1)"
+          if [[ -n "$GROFF_WARNINGS" ]]; then
+            echo "Manpage groff warnings:" >&2
+            echo "$GROFF_WARNINGS" >&2
+            exit 1
+          fi
+
+          grep -qx '\[Unit\]' extra/wls-topbar.service
+          grep -qx '\[Service\]' extra/wls-topbar.service
+          grep -qx 'ExecStart=/usr/bin/wls-topbar' extra/wls-topbar.service
+
+      - name: Build and run unit and soak tests
+        run: |
+          make clean all test
+          make soak
+
+      - name: Package release artifacts
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf dist
+          mkdir -p dist
+
+          BIN_ARTIFACT="wls-topbar-${TAG}-linux-x86_64"
+          TAR_ARTIFACT="wls-topbar-${TAG}-linux-x86_64.tar.gz"
+          STAGE_ROOT="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_ROOT"' EXIT
+          STAGE_DIR="${STAGE_ROOT}/wls-topbar-${TAG}"
+
+          install -Dm755 build/wls-topbar "dist/${BIN_ARTIFACT}"
+
+          make DESTDIR="${STAGE_DIR}" PREFIX=/usr install
+          install -Dm644 LICENSE "${STAGE_DIR}/LICENSE"
+          install -Dm644 README.md "${STAGE_DIR}/README.md"
+
+          test -x "${STAGE_DIR}/usr/bin/wls-topbar"
+          test -f "${STAGE_DIR}/usr/share/man/man1/wls-topbar.1"
+          test -f "${STAGE_DIR}/usr/lib/systemd/user/wls-topbar.service"
+          test -f "${STAGE_DIR}/usr/share/wls-topbar/config.conf"
+          test -f "${STAGE_DIR}/usr/share/licenses/wls-topbar/LICENSE"
+
+          tar -C "${STAGE_ROOT}" -czf "dist/${TAR_ARTIFACT}" "wls-topbar-${TAG}"
+
+          (
+            cd dist
+            sha256sum "${BIN_ARTIFACT}" "${TAR_ARTIFACT}" > SHA256SUMS.txt
+          )
+
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Extract release notes from CHANGELOG.md
+        shell: bash
+        run: |
+          set -euo pipefail
+          awk -v tag="${TAG}" '
+            BEGIN { prefix = "## " tag }
+            $0 == prefix || substr($0, 1, length(prefix) + 1) == prefix " " { found=1; next }
+            found && /^## / { exit }
+            found { print }
+          ' CHANGELOG.md > dist/RELEASE_NOTES.md
+
+          if [[ ! -s dist/RELEASE_NOTES.md ]]; then
+            echo "Failed to extract release notes for ${TAG} from CHANGELOG.md" >&2
+            exit 1
+          fi
+
+          cat dist/RELEASE_NOTES.md
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create "${TAG}" \
+            --verify-tag \
+            --title "wls-topbar ${TAG}" \
+            --notes-file "dist/RELEASE_NOTES.md" \
+            "dist/wls-topbar-${TAG}-linux-x86_64" \
+            "dist/wls-topbar-${TAG}-linux-x86_64.tar.gz" \
+            "dist/SHA256SUMS.txt"
