@@ -1,6 +1,6 @@
 # wls-topbar — Wayland Simple Topbar
 
-**Wayland Simple Topbar**: a minimal, macOS-inspired Wayland top bar written in **C11** (**v0.7.0**) — part of the **Wayland Simple (`wls`)** suite alongside [wls-wm](https://github.com/aleungaro/wls-wm) (Wayland Simple Window Manager) and [wls-term](https://github.com/aleungaro/wls-term) (Wayland Simple Terminal), and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
+**Wayland Simple Topbar**: a minimal, macOS-inspired Wayland top bar written in **C11** (**v0.8.0**) — part of the **Wayland Simple (`wls`)** suite alongside [wls-wm](https://github.com/aleungaro/wls-wm) (Wayland Simple Window Manager) and [wls-term](https://github.com/aleungaro/wls-term) (Wayland Simple Terminal), and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
 
 [Changelog](CHANGELOG.md) · [Man Page](extra/wls-topbar.1) · [License](LICENSE)
 
@@ -8,9 +8,9 @@
 
 - **Strict 2-library runtime ceiling** — links only `wayland-client` and `freetype2` (+ `libc`/`libm`). Zero GTK, Cairo, Pango, Fontconfig, GLib, or DBus (~217 KB binary, <5 MB RSS).
 - **macOS Top Bar Aesthetic** — calm 30 px dark translucent strip with a 1 px hairline border, analytical anti-aliased hover capsules, and FreeType glyph caching at native fractional HiDPI scale (`wp_fractional_scale_v1` + `wp_viewporter`).
-- **Live `wls-wm` IPC Integration** — subscribes to `$WLS_WM_SOCKET` (with `$SCROLLWM_SOCKET` fallback; event-driven NDJSON stream, 0% idle polling) for the bold active app name, ellipsized window title, clickable workspace pills with strip column dots, `PiP`/`Float`/`Max` mode badges, and an optional `kb_layout` pill (`show_kb_layout`).
-- **Native Linux & MacBook Sysfs Probes** — reads a 4-bar CPU micro-meter (`cpu_interval`), RAM, network, MacBook/Linux sysfs battery (AC state, ETA, and Watts via `battery_detailed`), and `/sys/class/backlight/*` brightness (`show_brightness`, auto-hidden on desktops) directly from `/proc` and `/sys` with zero background shell forks. Volume (`wpctl`) and backlight (`brightnessctl`) adjustments run asynchronously on demand.
-- **Signals, Hooks & Multi-Output** — `SIGUSR1` instant volume/sysinfo refresh, `SIGHUP` live config hot-reload, optional `on_click_*` shell hooks, and per-output targeting via `-o`/`--output <name>` or `output = <name>`.
+- **Live `wls-wm` IPC Integration** — subscribes to `$WLS_WM_SOCKET` (with `$SCROLLWM_SOCKET` fallback; event-driven NDJSON stream, 0% idle polling) for the bold active app name, ellipsized window title, clickable workspace pills with strip column dots, urgent notification indicator, `PiP`/`Float`/`Max` mode badges, and an optional clickable `kb_layout` pill (`show_kb_layout`).
+- **Native Linux & MacBook Sysfs Probes** — reads a 4-bar CPU micro-meter (`cpu_interval`), RAM, network, MacBook/Linux sysfs battery (AC state, ETA, and Watts via `battery_detailed`), and `/sys/class/backlight/*` brightness (`show_brightness`, auto-hidden on desktops) directly from `/proc` and `/sys` with zero background shell forks. Volume & microphone mute (`wpctl`, with `ENOENT` backoff) and backlight (`brightnessctl`) run asynchronously on demand.
+- **Signals, `status_file`, Hooks & Multi-Output** — `SIGUSR1` instant volume/sysinfo refresh, `SIGHUP` live config hot-reload, optional `inotify`-watched single-line `status_file` pill, optional `on_click_*` shell hooks, and per-output targeting via `-o`/`--output <name>` or `output = <name>`.
 
 ## Dependencies
 
@@ -81,12 +81,14 @@ See `man wls-topbar` (or [`extra/wls-topbar.1`](extra/wls-topbar.1)) for full CL
 | Active App Name | Left-click: center column · Middle-click: close focused window |
 | Workspace Pills | Left-click: focus workspace · Scroll: switch workspace up / down |
 | Bar Background | Scroll: focus left / right column |
-| Center Clock | Left-click: toggle seconds display (or `on_click_clock`) |
+| Center Clock | Left-click: toggle seconds display preserving `clock_format` (or `on_click_clock`) |
+| Keyboard Layout (`kb_layout`) | Left-click: switch layout via `wls-wm` IPC (or `on_click_kb_layout`) |
+| Status File (`status_file`) | Left-click: run `on_click_status` if configured |
 | CPU (4-bar micro-meter) | Left-click: toggle numeric `%` readout (or `on_click_cpu`) |
 | RAM / Network | Left-click: run `on_click_ram` / `on_click_wifi` if configured |
 | Battery (AC / ETA / W) | Left-click: toggle compact `%` vs detailed ETA + Watts (or `on_click_battery`) |
 | Brightness (`/sys/class/backlight/*`) | Scroll: ±5% via `brightnessctl` · Left-click: refresh (and run `on_click_brightness` if set); auto-hidden on desktops |
-| Volume | Scroll: ±5% via `wpctl` · Left / Middle-click: toggle mute (Left-click runs `on_click_volume` if set) |
+| Volume & Mic | Scroll: ±5% via `wpctl` · Left / Middle-click: toggle mute (`on_click_volume` overrides left-click); muted `Mic Off` badge clicks to unmute |
 
 ## Signals
 
@@ -104,8 +106,8 @@ Lookup order:
 
 Key options in [`config.conf`](config.conf):
 - **Appearance & layout:** `height`, `font`, `font_bold`, `font_size`, colors, `clock_format`, `clock_seconds`, `output` (overridden by `-o`/`--output <name>`)
-- **Gadgets & badges:** `show_title`, `show_workspaces`, `show_cpu`, `cpu_interval` (seconds, default `5`), `show_ram`, `show_net`, `show_volume`, `show_brightness`, `show_battery`, `battery_detailed` (default `true`), `show_kb_layout` (default `false`)
-- **Optional left-click shell hooks:** `on_click_wifi`, `on_click_cpu`, `on_click_ram`, `on_click_battery`, `on_click_clock`, `on_click_volume`, `on_click_brightness` (when empty, built-in click behavior applies)
+- **Gadgets & badges:** `show_title`, `show_workspaces`, `show_cpu`, `cpu_interval` (seconds, default `5`), `show_ram`, `show_net`, `show_volume`, `show_mic` (default `true`, auto-hidden unless muted), `show_brightness`, `show_battery`, `battery_detailed` (default `true`), `show_kb_layout` (default `false`), `status_file` (optional `inotify`-watched single-line pill)
+- **Optional left-click shell hooks:** `on_click_wifi`, `on_click_cpu`, `on_click_ram`, `on_click_battery`, `on_click_clock`, `on_click_volume`, `on_click_brightness`, `on_click_kb_layout`, `on_click_status` (when empty, built-in click behavior applies)
 
 ## License
 

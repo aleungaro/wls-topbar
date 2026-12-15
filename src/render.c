@@ -663,15 +663,15 @@ static void draw_brand_glyph(uint32_t *px, int bw, int bh,
 static void draw_battery_icon(uint32_t *px, int bw, int bh,
                               double x, double cy, double sc,
                               int pct, enum stb_bat_state state,
-                              struct stb_color fg, struct stb_color acc) {
+                              struct stb_color bg, struct stb_color fg, struct stb_color acc) {
     double w = 18.0 * sc;
     double h = 9.5 * sc;
     double y = cy - h * 0.5;
     struct stb_color outline = fg;
     outline.a = 160;
     fill_rounded_rect(px, bw, bh, x, y, w, h, 2.2 * sc, outline);
-    /* Hollow interior */
-    struct stb_color cut = { 18, 21, 28, 255 };
+    /* Hollow interior derived from bar background color (light & dark theme safe) */
+    struct stb_color cut = { bg.r, bg.g, bg.b, 255 };
     fill_rounded_rect(px, bw, bh, x + 1.4 * sc, y + 1.4 * sc, w - 2.8 * sc, h - 2.8 * sc, 1.2 * sc, cut);
     /* Battery terminal nub */
     fill_rounded_rect(px, bw, bh, x + w + 0.8 * sc, cy - 2.0 * sc, 1.8 * sc, 4.0 * sc, 0.8 * sc, outline);
@@ -717,7 +717,7 @@ static struct stb_color cpu_tier_color(int tier) {
 }
 
 static void draw_cpu_bars(uint32_t *px, int bw, int bh,
-                          double x, double cy, double sc, int tier) {
+                          double x, double cy, double sc, int tier, struct stb_color fg) {
     if (tier < 0) tier = 0;
     if (tier > 3) tier = 3;
     const double bar_w = 2.8 * sc;
@@ -725,7 +725,7 @@ static void draw_cpu_bars(uint32_t *px, int bw, int bh,
     const double base_y = cy + 5.5 * sc;
     const double heights[4] = { 4.5, 7.0, 9.5, 12.0 };
     struct stb_color active_c = cpu_tier_color(tier);
-    struct stb_color idle_c = { 255, 255, 255, 36 };
+    struct stb_color idle_c = { fg.r, fg.g, fg.b, 38 };
     for (int i = 0; i < 4; i++) {
         double h = heights[i] * sc;
         double bx = x + (double)i * (bar_w + bar_gap);
@@ -745,7 +745,16 @@ void stb_format_clock(const struct stb_config *cfg, bool show_seconds, char *buf
     localtime_r(&now, &tm_now);
     size_t n = 0;
     if (show_seconds) {
-        n = strftime(buf, cap, "%a %b %e  %H:%M:%S", &tm_now);
+        char fmt_buf[80];
+        stb_splice_clock_seconds(cfg ? cfg->clock_format : NULL, fmt_buf, sizeof(fmt_buf));
+#if defined(__GNUC__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-nonliteral"
+#endif
+        n = strftime(buf, cap, fmt_buf, &tm_now);
+#if defined(__GNUC__)
+#pragma GCC diagnostic pop
+#endif
     } else if (cfg && cfg->clock_format[0] != '\0') {
 #if defined(__GNUC__)
 #pragma GCC diagnostic push
@@ -757,7 +766,7 @@ void stb_format_clock(const struct stb_config *cfg, bool show_seconds, char *buf
 #endif
     }
     if (n == 0) {
-        n = strftime(buf, cap, "%a %b %e  %H:%M", &tm_now);
+        n = strftime(buf, cap, show_seconds ? "%a %b %e  %H:%M:%S" : "%a %b %e  %H:%M", &tm_now);
         if (n == 0) buf[0] = '\0';
     }
 }
@@ -815,36 +824,47 @@ void stb_renderer_draw(struct stb_renderer *r,
 
     /* 3. LEFT ZONE: Brand glyph + macOS Active App Name + Workspace Pills + Window Title */
     int lx = pad_edge;
+    bool wm_conn = (wm && wm->connected);
 
-    /* 3a. Brand mark (click = Scale Overview, right-click = Hotkeys) */
+    /* 3a. Brand mark (click = Scale Overview, right-click = Hotkeys when connected to wls-wm) */
     int brand_w = (int)llround(26.0 * scale);
     int brand_hit = out_hit_count ? *out_hit_count : -1;
-    if ((hover_idx >= 0 && hover_idx == brand_hit) || (wm && wm->overview)) {
-        struct stb_color hc = (wm && wm->overview) ? cfg->accent_color : cfg->hover_color;
-        if (wm && wm->overview) hc.a = 48;
+    if (wm_conn && ((hover_idx >= 0 && hover_idx == brand_hit) || wm->overview)) {
+        struct stb_color hc = wm->overview ? cfg->accent_color : cfg->hover_color;
+        if (wm->overview) hc.a = 48;
         fill_rounded_rect(pixels, phys_w, phys_h, lx, pill_pad_y, brand_w, pill_h, pill_r, hc);
     }
     draw_brand_glyph(pixels, phys_w, phys_h, lx + 7.0 * scale, cy, scale,
-                     (wm && wm->overview) ? cfg->accent_color : cfg->fg_color);
-    add_hitbox(out_hits, out_hit_count, scale, STB_HIT_BRAND, 0, lx, lx + brand_w);
+                     (wm_conn && wm->overview) ? cfg->accent_color : cfg->fg_color);
+    if (wm_conn && wm->has_urgent) {
+        struct stb_color urg_dot = { 255, 152, 72, 240 };
+        fill_circle(pixels, phys_w, phys_h,
+                    (double)(lx + brand_w) - 4.5 * scale, pill_pad_y + 4.5 * scale,
+                    2.5 * scale, urg_dot);
+    }
+    if (wm_conn) {
+        add_hitbox(out_hits, out_hit_count, scale, STB_HIT_BRAND, 0, lx, lx + brand_w);
+    }
     lx += brand_w + (int)llround(6.0 * scale);
 
-    /* 3b. Active App Name (bold, macOS style) */
-    char app_name[96];
-    format_app_name((wm && wm->has_focused) ? wm->focused_app : NULL, app_name, sizeof(app_name));
-    int app_tw = measure_text(r, app_name, true);
-    int app_pad = (int)llround(8.0 * scale);
-    int title_hit = out_hit_count ? *out_hit_count : -1;
-    if (lx + app_tw + app_pad * 2 < clock_x0 - gap) {
-        if (hover_idx >= 0 && hover_idx == title_hit) {
-            fill_rounded_rect(pixels, phys_w, phys_h,
-                              lx, pill_pad_y, app_tw + app_pad * 2, pill_h,
-                              pill_r, cfg->hover_color);
+    /* 3b. Active App Name (bold, macOS style; hidden when not connected to wls-wm) */
+    if (wm_conn) {
+        char app_name[96];
+        format_app_name(wm->has_focused ? wm->focused_app : NULL, app_name, sizeof(app_name));
+        int app_tw = measure_text(r, app_name, true);
+        int app_pad = (int)llround(8.0 * scale);
+        int title_hit = out_hit_count ? *out_hit_count : -1;
+        if (lx + app_tw + app_pad * 2 < clock_x0 - gap) {
+            if (hover_idx >= 0 && hover_idx == title_hit) {
+                fill_rounded_rect(pixels, phys_w, phys_h,
+                                  lx, pill_pad_y, app_tw + app_pad * 2, pill_h,
+                                  pill_r, cfg->hover_color);
+            }
+            draw_text(r, pixels, phys_w, phys_h, lx + app_pad, baseline,
+                      app_name, true, cfg->fg_color, clock_x0 - gap);
+            add_hitbox(out_hits, out_hit_count, scale, STB_HIT_TITLE, 0, lx, lx + app_tw + app_pad * 2);
+            lx += app_tw + app_pad * 2 + (int)llround(6.0 * scale);
         }
-        draw_text(r, pixels, phys_w, phys_h, lx + app_pad, baseline,
-                  app_name, true, cfg->fg_color, clock_x0 - gap);
-        add_hitbox(out_hits, out_hit_count, scale, STB_HIT_TITLE, 0, lx, lx + app_tw + app_pad * 2);
-        lx += app_tw + app_pad * 2 + (int)llround(6.0 * scale);
     }
 
     /* 3c. Compact clickable Workspace + Strip Column Pills (when connected to wls-wm) */
@@ -868,15 +888,25 @@ void stb_renderer_draw(struct stb_renderer *r,
 
             int ws_hit = out_hit_count ? *out_hit_count : -1;
             if (wsi->active) {
-                struct stb_color pill_c = { 255, 255, 255, 26 };
+                struct stb_color pill_c = { cfg->fg_color.r, cfg->fg_color.g, cfg->fg_color.b, 28 };
                 fill_rounded_rect(pixels, phys_w, phys_h, lx, pill_pad_y, pw, pill_h, pill_r, pill_c);
+            } else if (wsi->urgent) {
+                struct stb_color urg_c = { 255, 168, 76, 42 };
+                fill_rounded_rect(pixels, phys_w, phys_h, lx, pill_pad_y, pw, pill_h, pill_r, urg_c);
             } else if (hover_idx >= 0 && hover_idx == ws_hit) {
                 fill_rounded_rect(pixels, phys_w, phys_h, lx, pill_pad_y, pw, pill_h, pill_r, cfg->hover_color);
             }
 
             int tx = lx + (int)llround(7.0 * scale);
-            draw_text(r, pixels, phys_w, phys_h, tx, baseline, num, wsi->active,
-                      wsi->active ? cfg->fg_color : cfg->muted_color, lx + pw);
+            struct stb_color ws_fg = wsi->active ? cfg->fg_color
+                : (wsi->urgent ? (struct stb_color){ 255, 184, 96, 255 } : cfg->muted_color);
+            draw_text(r, pixels, phys_w, phys_h, tx, baseline, num, wsi->active, ws_fg, lx + pw);
+            if (wsi->urgent && !wsi->active) {
+                struct stb_color urg_dot = { 255, 152, 72, 240 };
+                fill_circle(pixels, phys_w, phys_h,
+                            (double)(lx + pw) - 4.0 * scale, pill_pad_y + 4.5 * scale,
+                            2.0 * scale, urg_dot);
+            }
 
             /* Tiny column dots inside active workspace pill (niri strip preview) */
             if (wsi->active && cols_shown > 0) {
@@ -937,7 +967,8 @@ void stb_renderer_draw(struct stb_renderer *r,
                 btxt = (struct stb_color){ 255, 110, 105, 255 };
             }
             draw_battery_icon(pixels, phys_w, phys_h, (double)(rx + bpad), cy, scale,
-                              sys->bat_pct, sys->bat_state, cfg->fg_color, cfg->accent_color);
+                              sys->bat_pct, sys->bat_state,
+                              cfg->bg_color, cfg->fg_color, cfg->accent_color);
             draw_text(r, pixels, phys_w, phys_h, rx + bpad + icon_w, baseline, bstr, false,
                       btxt, phys_w);
             add_hitbox(out_hits, out_hit_count, scale, STB_HIT_BATTERY, 0, rx, rx + total_w);
@@ -963,6 +994,26 @@ void stb_renderer_draw(struct stb_renderer *r,
             draw_text(r, pixels, phys_w, phys_h, rx + vpad, baseline, vstr, false,
                       sys->vol_muted ? cfg->muted_color : cfg->fg_color, phys_w);
             add_hitbox(out_hits, out_hit_count, scale, STB_HIT_VOLUME, 0, rx, rx + vw);
+            rx -= (int)llround(6.0 * scale);
+        }
+    }
+
+    /* 4b1. Microphone Muted Badge (auto-hidden when unmuted or no source; click unmutes) */
+    if (cfg->show_mic && sys && sys->has_mic && sys->mic_muted) {
+        static const char *mstr = "Mic Off";
+        int mtw = measure_text(r, mstr, true);
+        int mpad = (int)llround(7.0 * scale);
+        int mw = mtw + mpad * 2;
+        if (rx - mw > min_rx) {
+            rx -= mw;
+            int mic_hit = out_hit_count ? *out_hit_count : -1;
+            bool mic_hov = (hover_idx >= 0 && hover_idx == mic_hit);
+            struct stb_color mbg = { 255, 95, 90, mic_hov ? 64 : 40 };
+            struct stb_color mfg = { 255, 118, 112, 255 };
+            fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y + 1.0 * scale,
+                              mw, pill_h - 2.0 * scale, 4.0 * scale, mbg);
+            draw_text(r, pixels, phys_w, phys_h, rx + mpad, baseline, mstr, true, mfg, phys_w);
+            add_hitbox(out_hits, out_hit_count, scale, STB_HIT_MIC, 0, rx, rx + mw);
             rx -= (int)llround(6.0 * scale);
         }
     }
@@ -1074,24 +1125,54 @@ void stb_renderer_draw(struct stb_renderer *r,
             struct stb_color cc = (sys->cpu_tier >= 2) ? cpu_tier_color(sys->cpu_tier) : cfg->muted_color;
             draw_text(r, pixels, phys_w, phys_h, rx + cpad, baseline, cstr, false, cc, phys_w);
             draw_cpu_bars(pixels, phys_w, phys_h,
-                          (double)(rx + cpad + ctw + bars_gap), cy, scale, sys->cpu_tier);
+                          (double)(rx + cpad + ctw + bars_gap), cy, scale, sys->cpu_tier, cfg->fg_color);
             add_hitbox(out_hits, out_hit_count, scale, STB_HIT_CPU, 0, rx, rx + total_w);
             rx -= (int)llround(6.0 * scale);
         }
     }
 
-    /* 4f. Optional keyboard layout pill (from wls-wm IPC kb_layout) */
+    /* 4f. Optional status_file pill (inotify-watched single-line custom status before system metrics) */
+    if (sys && sys->status_text[0] != '\0') {
+        int stw = measure_text(r, sys->status_text, false);
+        int spad = (int)llround(7.0 * scale);
+        int sw = stw + spad * 2;
+        if (rx - sw > min_rx) {
+            rx -= sw;
+            int st_hit = out_hit_count ? *out_hit_count : -1;
+            struct stb_color sbg = { cfg->fg_color.r, cfg->fg_color.g, cfg->fg_color.b, 20 };
+            fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y + 1.0 * scale,
+                              sw, pill_h - 2.0 * scale, 4.0 * scale, sbg);
+            if (cfg->on_click_status) {
+                if (hover_idx >= 0 && hover_idx == st_hit) {
+                    fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y,
+                                      sw, pill_h, pill_r, cfg->hover_color);
+                }
+                add_hitbox(out_hits, out_hit_count, scale, STB_HIT_STATUS, 0, rx, rx + sw);
+            }
+            draw_text(r, pixels, phys_w, phys_h, rx + spad, baseline, sys->status_text, false,
+                      cfg->fg_color, phys_w);
+            rx -= (int)llround(6.0 * scale);
+        }
+    }
+
+    /* 4g. Optional clickable keyboard layout pill (from wls-wm IPC kb_layout) */
     if (cfg->show_kb_layout && wm && wm->connected && wm->kb_layout[0] != '\0') {
         int ktw = measure_text(r, wm->kb_layout, false);
         int kpad = (int)llround(6.0 * scale);
         int kw = ktw + kpad * 2;
         if (rx - kw > min_rx) {
             rx -= kw;
-            struct stb_color kbg = { 255, 255, 255, 22 };
+            int kb_hit = out_hit_count ? *out_hit_count : -1;
+            struct stb_color kbg = { cfg->fg_color.r, cfg->fg_color.g, cfg->fg_color.b, 22 };
             fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y + 1.0 * scale,
                               kw, pill_h - 2.0 * scale, 4.0 * scale, kbg);
+            if (hover_idx >= 0 && hover_idx == kb_hit) {
+                fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y,
+                                  kw, pill_h, pill_r, cfg->hover_color);
+            }
             draw_text(r, pixels, phys_w, phys_h, rx + kpad, baseline, wm->kb_layout, false,
                       cfg->fg_color, phys_w);
+            add_hitbox(out_hits, out_hit_count, scale, STB_HIT_KB_LAYOUT, 0, rx, rx + kw);
             rx -= (int)llround(6.0 * scale);
         }
     }

@@ -10,6 +10,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -692,8 +693,23 @@ static bool parse_wpctl_output(struct stb_sysinfo *si, const char *buf) {
     return changed;
 }
 
+static bool parse_wpctl_mic_output(struct stb_sysinfo *si, const char *buf) {
+    double v = 0.0;
+    if (!buf || sscanf(buf, "Volume: %lf", &v) != 1) {
+        bool changed = (si->has_mic || si->mic_muted);
+        si->has_mic = false;
+        si->mic_muted = false;
+        return changed;
+    }
+    bool muted = (strstr(buf, "MUTED") != NULL);
+    bool changed = (!si->has_mic || si->mic_muted != muted);
+    si->has_mic = true;
+    si->mic_muted = muted;
+    return changed;
+}
+
 static bool spawn_wpctl(struct stb_sysinfo *si, char *const argv[], enum stb_vol_op op) {
-    if (!si || si->vol_pid > 0) return false;
+    if (!si || si->wpctl_missing || si->vol_pid > 0) return false;
 
     int pfd[2];
     if (pipe(pfd) != 0) return false;
@@ -744,6 +760,9 @@ static bool spawn_wpctl(struct stb_sysinfo *si, char *const argv[], enum stb_vol
     if (devnull >= 0) close(devnull);
 
     if (rc != 0 || pid <= 0) {
+        if (rc == ENOENT) {
+            si->wpctl_missing = true;
+        }
         close(pfd[0]);
         return false;
     }
@@ -822,15 +841,27 @@ void stb_sysinfo_destroy(struct stb_sysinfo *si) {
 }
 
 void stb_sysinfo_probe_volume_async(struct stb_sysinfo *si) {
-    if (!si) return;
+    if (!si || si->wpctl_missing) return;
     if (si->vol_pid > 0) {
-        if (si->vol_op == STB_VOL_SET) {
+        if (si->vol_op != STB_VOL_GET) {
             si->vol_refresh_pending = true;
         }
         return;
     }
     char *argv[] = { "wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@", NULL };
     (void)spawn_wpctl(si, argv, STB_VOL_GET);
+}
+
+void stb_sysinfo_probe_mic_async(struct stb_sysinfo *si) {
+    if (!si || si->wpctl_missing) return;
+    if (si->vol_pid > 0) {
+        if (si->vol_op != STB_VOL_GET_MIC) {
+            si->mic_probe_pending = true;
+        }
+        return;
+    }
+    char *argv[] = { "wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@", NULL };
+    (void)spawn_wpctl(si, argv, STB_VOL_GET_MIC);
 }
 
 int stb_sysinfo_vol_fd(const struct stb_sysinfo *si) {
@@ -861,13 +892,28 @@ bool stb_sysinfo_poll_volume(struct stb_sysinfo *si) {
             si->vol_op = STB_VOL_IDLE;
             si->vol_deadline_ms = 0;
 
+            if (r > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+                si->wpctl_missing = true;
+                si->vol_refresh_pending = false;
+                si->vol_pending_delta = 0;
+                si->vol_pending_mute = false;
+                si->mic_probe_pending = false;
+                si->mic_pending_mute = false;
+                return false;
+            }
+
             if (finished_op == STB_VOL_GET && si->vol_buf_len > 0) {
                 changed = parse_wpctl_output(si, si->vol_buf);
+            } else if (finished_op == STB_VOL_GET_MIC) {
+                changed = parse_wpctl_mic_output(si, si->vol_buf_len > 0 ? si->vol_buf : NULL);
             }
 
             if (si->vol_pending_mute) {
                 si->vol_pending_mute = false;
                 stb_sysinfo_toggle_mute(si);
+            } else if (si->mic_pending_mute) {
+                si->mic_pending_mute = false;
+                stb_sysinfo_toggle_mic_mute(si);
             } else if (si->vol_pending_delta != 0) {
                 int delta = si->vol_pending_delta;
                 si->vol_pending_delta = 0;
@@ -875,6 +921,9 @@ bool stb_sysinfo_poll_volume(struct stb_sysinfo *si) {
             } else if (si->vol_refresh_pending) {
                 si->vol_refresh_pending = false;
                 stb_sysinfo_probe_volume_async(si);
+            } else if (si->mic_probe_pending) {
+                si->mic_probe_pending = false;
+                stb_sysinfo_probe_mic_async(si);
             }
         } else if (r == 0 && si->vol_deadline_ms > 0 && monotonic_ms() >= si->vol_deadline_ms) {
             (void)kill(si->vol_pid, SIGKILL);
@@ -887,6 +936,8 @@ bool stb_sysinfo_poll_volume(struct stb_sysinfo *si) {
             si->vol_refresh_pending = false;
             si->vol_pending_delta = 0;
             si->vol_pending_mute = false;
+            si->mic_probe_pending = false;
+            si->mic_pending_mute = false;
             pid_t r2 = waitpid(si->vol_pid, &status, WNOHANG);
             if (r2 == si->vol_pid || (r2 < 0 && errno == ECHILD)) {
                 si->vol_pid = -1;
@@ -907,6 +958,7 @@ void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,
     bool show_bat = !cfg || cfg->show_battery;
     bool show_bri = !cfg || cfg->show_brightness;
     bool show_vol = !cfg || cfg->show_volume;
+    bool show_mic = !cfg || cfg->show_mic;
     int cpu_interval_sec = cfg ? cfg->cpu_interval : 5;
 
     if (show_cpu) {
@@ -935,13 +987,18 @@ void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,
             si->last_bri_ms = now > 0 ? now : 1u;
         }
     }
-    if (probe_volume && show_vol) {
-        stb_sysinfo_probe_volume_async(si);
+    if (probe_volume) {
+        if (show_vol) {
+            stb_sysinfo_probe_volume_async(si);
+        }
+        if (show_mic) {
+            stb_sysinfo_probe_mic_async(si);
+        }
     }
 }
 
 void stb_sysinfo_adjust_volume(struct stb_sysinfo *si, int delta_pct) {
-    if (!si || delta_pct == 0) return;
+    if (!si || si->wpctl_missing || delta_pct == 0) return;
     if (si->vol_pid > 0) {
         si->vol_pending_delta += delta_pct;
         if (si->vol_pending_delta > 50) si->vol_pending_delta = 50;
@@ -959,7 +1016,7 @@ void stb_sysinfo_adjust_volume(struct stb_sysinfo *si, int delta_pct) {
 }
 
 void stb_sysinfo_toggle_mute(struct stb_sysinfo *si) {
-    if (!si) return;
+    if (!si || si->wpctl_missing) return;
     if (si->vol_pid > 0) {
         si->vol_pending_mute = !si->vol_pending_mute;
         return;
@@ -968,4 +1025,65 @@ void stb_sysinfo_toggle_mute(struct stb_sysinfo *si) {
     if (spawn_wpctl(si, argv, STB_VOL_SET)) {
         si->vol_refresh_pending = true;
     }
+}
+
+void stb_sysinfo_toggle_mic_mute(struct stb_sysinfo *si) {
+    if (!si || si->wpctl_missing) return;
+    if (si->vol_pid > 0) {
+        si->mic_pending_mute = !si->mic_pending_mute;
+        return;
+    }
+    char *argv[] = { "wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle", NULL };
+    if (spawn_wpctl(si, argv, STB_VOL_SET_MIC)) {
+        si->mic_probe_pending = true;
+    }
+}
+
+bool stb_read_status_file(const char *path, char *out, size_t cap) {
+    if (!out || cap == 0) return false;
+    char next[65];
+    next[0] = '\0';
+
+    if (path && path[0] != '\0') {
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        if (fd >= 0) {
+            struct stat st;
+            if (fstat(fd, &st) == 0 && !S_ISDIR(st.st_mode)) {
+                size_t limit = cap - 1u;
+                if (limit > 64u) limit = 64u;
+                ssize_t n = read(fd, next, limit);
+                if (n > 0) {
+                    size_t len = (size_t)n;
+                    for (size_t i = 0; i < len; i++) {
+                        if (next[i] == '\n' || next[i] == '\r' || next[i] == '\0') {
+                            len = i;
+                            break;
+                        }
+                    }
+                    /* UTF-8 safe truncation: drop incomplete trailing multibyte sequence */
+                    if (len > 0) {
+                        size_t i = len - 1u;
+                        while (i > 0 && ((unsigned char)next[i] & 0xC0u) == 0x80u) {
+                            i--;
+                        }
+                        unsigned char lead = (unsigned char)next[i];
+                        size_t expected = 0;
+                        if (lead < 0x80u) expected = 1;
+                        else if ((lead & 0xE0u) == 0xC0u) expected = 2;
+                        else if ((lead & 0xF0u) == 0xE0u) expected = 3;
+                        else if ((lead & 0xF8u) == 0xF0u) expected = 4;
+                        if (expected == 0 || (len - i) < expected) {
+                            len = i;
+                        }
+                    }
+                    next[len] = '\0';
+                }
+            }
+            close(fd);
+        }
+    }
+
+    if (strcmp(out, next) == 0) return false;
+    snprintf(out, cap, "%s", next);
+    return true;
 }

@@ -40,12 +40,14 @@ struct stb_config {
     bool show_ram;
     bool show_net;
     bool show_volume;
+    bool show_mic;          /* Show compact muted mic badge when default source is muted (default true) */
     bool show_brightness;
     bool show_battery;
     bool battery_detailed;  /* Show ETA + Watts alongside % (default true) */
     bool show_kb_layout;    /* Show wls-wm kb_layout pill (default false) */
 
     char *output;           /* Optional target wl_output name (NULL = default) */
+    char *status_file;      /* Optional status file watched via inotify (NULL = hidden) */
 
     char *on_click_wifi;
     char *on_click_cpu;
@@ -54,6 +56,8 @@ struct stb_config {
     char *on_click_clock;
     char *on_click_volume;
     char *on_click_brightness;
+    char *on_click_kb_layout;
+    char *on_click_status;
 
     char *path;
 };
@@ -62,12 +66,14 @@ void stb_config_init_defaults(struct stb_config *cfg);
 void stb_config_free(struct stb_config *cfg);
 bool stb_config_load_file(struct stb_config *cfg, const char *path);
 bool stb_config_load_auto(struct stb_config *cfg, const char *override_path);
+void stb_splice_clock_seconds(const char *fmt, char *out, size_t cap);
 
 /* ---------- Live wls-wm IPC State ---------- */
 
 struct stb_workspace_info {
     int index;
     bool active;
+    bool urgent;
     int columns;
     int focused_column;
 };
@@ -76,6 +82,7 @@ struct stb_wm_state {
     bool connected;
     bool overview;
     bool fullscreen;
+    bool has_urgent;
     int workspace_index;
     int workspace_count;
 
@@ -114,6 +121,8 @@ enum stb_vol_op {
     STB_VOL_IDLE = 0,
     STB_VOL_GET,
     STB_VOL_SET,
+    STB_VOL_GET_MIC,
+    STB_VOL_SET_MIC,
 };
 
 enum stb_bat_state {
@@ -161,10 +170,13 @@ struct stb_sysinfo {
     char bat_name[128];
     char mains_name[128];
 
-    /* Volume (async wpctl via posix_spawnp + non-blocking pipe) */
+    /* Volume & Mic (async wpctl via posix_spawnp + non-blocking pipe) */
+    bool wpctl_missing;
     bool has_volume;
     int vol_pct;
     bool vol_muted;
+    bool has_mic;
+    bool mic_muted;
 
     int vol_fd;
     pid_t vol_pid;
@@ -175,6 +187,11 @@ struct stb_sysinfo {
     bool vol_refresh_pending;
     int vol_pending_delta;
     bool vol_pending_mute;
+    bool mic_probe_pending;
+    bool mic_pending_mute;
+
+    /* Optional status_file first-line text (UTF-8 safe, capped to 64 bytes) */
+    char status_text[65];
 
     /* Backlight brightness (/sys/class/backlight + async brightnessctl) */
     bool has_brightness;
@@ -202,10 +219,13 @@ bool stb_safe_llabs(long long v, long long *out);
 double stb_clamp_bat_watts(double watts);
 void stb_format_battery(const struct stb_sysinfo *si, bool detailed, char *buf, size_t cap);
 void stb_sysinfo_probe_volume_async(struct stb_sysinfo *si);
+void stb_sysinfo_probe_mic_async(struct stb_sysinfo *si);
 int stb_sysinfo_vol_fd(const struct stb_sysinfo *si);
 bool stb_sysinfo_poll_volume(struct stb_sysinfo *si);
 void stb_sysinfo_adjust_volume(struct stb_sysinfo *si, int delta_pct);
 void stb_sysinfo_toggle_mute(struct stb_sysinfo *si);
+void stb_sysinfo_toggle_mic_mute(struct stb_sysinfo *si);
+bool stb_read_status_file(const char *path, char *out, size_t cap);
 int stb_brightness_pct(long long cur, long long max_val);
 enum stb_net_kind stb_classify_net_iface(const char *ifname, bool has_device);
 bool stb_sysinfo_refresh_brightness(struct stb_sysinfo *si);
@@ -222,11 +242,14 @@ enum stb_hit_kind {
     STB_HIT_WORKSPACE,
     STB_HIT_CLOCK,
     STB_HIT_VOLUME,
+    STB_HIT_MIC,
     STB_HIT_BRIGHTNESS,
     STB_HIT_NET,
     STB_HIT_RAM,
     STB_HIT_CPU,
     STB_HIT_BATTERY,
+    STB_HIT_KB_LAYOUT,
+    STB_HIT_STATUS,
 };
 
 struct stb_hitbox {

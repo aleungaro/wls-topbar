@@ -2,6 +2,21 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.8.0 (2026-12-15)
+- **Cross-Stack `wls-wm` Synergies:**
+  - Made the `kb_layout` pill interactive (`STB_HIT_KB_LAYOUT`) with hover capsule highlight and left-click sending `action switch-kb-layout` over `wls-wm` IPC (or running optional `on_click_kb_layout` if configured).
+  - Parsed `"urgent":true|false` (both top-level and per-workspace) from `wls-wm` IPC state and rendered a subtle amber/coral notification dot and workspace pill tint when urgent windows are present.
+- **Lightweight `status_file` + `inotify` Slot:**
+  - Added optional `status_file` and `on_click_status` config keys (default empty = hidden, zero overhead). Watches the file's parent directory with Linux `inotify` (`IN_NONBLOCK | IN_CLOEXEC`, 0 new libraries), reads the first line (capped to 64 bytes, `\r\n` stripped, UTF-8 safe), and renders a subtle pill before system metrics.
+- **Microphone Mute Badge & `wpctl` `ENOENT` Backoff:**
+  - Added `show_mic` (default `true`): probes `@DEFAULT_AUDIO_SOURCE@` asynchronously via `wpctl` and shows a compact, clickable `Mic Off` badge only when muted (auto-hidden when unmuted or when no source exists).
+  - Tracked `wpctl_missing` when `posix_spawnp("wpctl", ...)` fails with `ENOENT` (or exit status 127) to avoid re-spawning on hover or 60 s ticks on systems without WirePlumber.
+- **Light-Theme, Clock & Multi-Compositor Polish:**
+  - Derived battery hollow interior color and idle CPU bar, active workspace, `status_file`, and `kb_layout` pill alphas from `bg_color`, `fg_color`, and `hover_color` instead of hardcoded dark/white-alpha values.
+  - Preserved custom `clock_format` when toggling `show_seconds` by splicing `:%S` after `%H:%M` / `%I:%M` (or expanding `%R`).
+  - Hid the hardcoded `"wls-wm"` app label and skipped `STB_HIT_BRAND`/`STB_HIT_TITLE` hitboxes when not connected to `wls-wm` (e.g. under `niri`, `sway`, or `hyprland`).
+  - Released `wl_pointer` cleanly when `WL_SEAT_CAPABILITY_POINTER` drops in `on_seat_caps`.
+
 ## v0.7.0 (2026-12-15)
 - **Automated ASan + UBSan Soak & Stress Testing (`make soak`):**
   - Added `tests/test_soak.c` and the `make soak` Makefile target compiled with `-fsanitize=address,undefined -fno-omit-frame-pointer` and run with LeakSanitizer + UBSan stacktrace enforcement.

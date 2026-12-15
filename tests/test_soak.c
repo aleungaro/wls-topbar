@@ -49,31 +49,39 @@ static void soak_config_reloads(void) {
         "show_ram = true\n"
         "show_net = true\n"
         "show_volume = true\n"
+        "show_mic = false\n"
         "show_brightness = true\n"
         "show_battery = true\n"
         "battery_detailed = false\n"
         "show_kb_layout = true\n"
         "output = DP-1\n"
+        "status_file = /tmp/wls_soak_status.txt\n"
         "on_click_wifi = nm-connection-editor\n"
         "on_click_cpu = foot -e btop\n"
         "on_click_ram = foot -e htop\n"
         "on_click_battery = foot -e powertop\n"
         "on_click_clock = gsimplecal\n"
         "on_click_volume = pavucontrol\n"
-        "on_click_brightness = brightnessctl set 50%\n");
+        "on_click_brightness = brightnessctl set 50%\n"
+        "on_click_kb_layout = wls-wm-msg action switch-kb-layout\n"
+        "on_click_status = notify-send ok\n");
 
     write_tmp_file(p_valid2,
         "height = 28\n"
         "font_size = 12\n"
         "output = auto\n"
+        "status_file =\n"
         "show_kb_layout = false\n"
+        "show_mic = true\n"
         "on_click_wifi =\n"
         "on_click_cpu =\n"
         "on_click_ram =\n"
         "on_click_battery =\n"
         "on_click_clock =\n"
         "on_click_volume =\n"
-        "on_click_brightness =\n");
+        "on_click_brightness =\n"
+        "on_click_kb_layout =\n"
+        "on_click_status =\n");
 
     write_tmp_file(p_inv1,
         "output = HDMI-A-1\n"
@@ -195,13 +203,24 @@ static void soak_renderer_draw(void) {
         assert(phys_w <= max_phys_w && phys_h <= max_phys_h);
 
         cfg.show_kb_layout = ((i % 2) == 0);
+        cfg.show_mic = ((i % 3) != 0);
         cfg.on_click_wifi = ((i % 5) == 0) ? "nm-connection-editor" : NULL;
         cfg.on_click_ram = ((i % 7) == 0) ? "foot -e htop" : NULL;
+        cfg.on_click_status = ((i % 4) == 0) ? "notify-send ok" : NULL;
+        if ((i % 8) == 0) {
+            /* Exercise light theme palette */
+            cfg.bg_color = (struct stb_color){ 0xF4, 0xF6, 0xFA, 0xE8 };
+            cfg.fg_color = (struct stb_color){ 0x1A, 0x1E, 0x28, 0xFF };
+        } else {
+            cfg.bg_color = (struct stb_color){ 0x12, 0x15, 0x1C, 0xE8 };
+            cfg.fg_color = (struct stb_color){ 0xED, 0xF1, 0xF7, 0xFF };
+        }
 
         struct stb_wm_state wm;
         memset(&wm, 0, sizeof(wm));
         wm.connected = ((i % 11) != 0);
         wm.overview = ((i % 9) == 0);
+        wm.has_urgent = ((i % 7) == 0);
         wm.has_focused = ((i % 13) != 0);
         snprintf(wm.focused_app, sizeof(wm.focused_app), "%s", apps[i % 5]);
         snprintf(wm.focused_title, sizeof(wm.focused_title), "%s", titles[i % 8]);
@@ -218,6 +237,7 @@ static void soak_renderer_draw(void) {
         for (int w = 0; w < ws_cnt; w++) {
             wm.workspaces[w].index = w;
             wm.workspaces[w].active = (w == wm.workspace_index);
+            wm.workspaces[w].urgent = (!wm.workspaces[w].active && ((w + i) % 9 == 0));
             wm.workspaces[w].columns = (w + i) % 7;
             wm.workspaces[w].focused_column = (wm.workspaces[w].columns > 0)
                 ? (i % wm.workspaces[w].columns) : -1;
@@ -242,6 +262,11 @@ static void soak_renderer_draw(void) {
         sys.has_volume = ((i % 4) != 0);
         sys.vol_muted = ((i % 8) == 0);
         sys.vol_pct = (i * 23) % 151;
+        sys.has_mic = ((i % 5) != 0);
+        sys.mic_muted = ((i % 5) == 1);
+        if ((i % 3) == 0) {
+            snprintf(sys.status_text, sizeof(sys.status_text), "Focus %dm", (i % 45) + 1);
+        }
 
         sys.has_battery = ((i % 5) != 0);
         sys.bat_pct = (i * 11) % 101;
@@ -262,6 +287,9 @@ static void soak_renderer_draw(void) {
         assert(hit_count >= 0 && hit_count <= STB_MAX_HITBOXES);
         for (int h = 0; h < hit_count; h++) {
             assert(hits[h].x0 <= hits[h].x1);
+            if (!wm.connected) {
+                assert(hits[h].kind != STB_HIT_BRAND && hits[h].kind != STB_HIT_TITLE);
+            }
         }
     }
 
@@ -276,6 +304,7 @@ static void soak_renderer_draw(void) {
     /* Clear borrowed string pointers before stb_config_free */
     cfg.on_click_wifi = NULL;
     cfg.on_click_ram = NULL;
+    cfg.on_click_status = NULL;
 
     free(pixels);
     stb_renderer_destroy(r);
@@ -475,6 +504,6 @@ int main(void) {
     soak_renderer_draw();
     soak_ipc_parser();
     soak_sysinfo();
-    printf("All wls-topbar v0.7.0 ASan+UBSan soak tests passed!\n");
+    printf("All wls-topbar v0.8.0 ASan+UBSan soak tests passed!\n");
     return 0;
 }

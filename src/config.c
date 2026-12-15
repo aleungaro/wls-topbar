@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 static const char *DEFAULT_CONFIG_TEXT =
-    "# wls-topbar configuration (v0.5.0 — macOS-inspired top bar for wls-wm & Wayland)\n"
+    "# wls-topbar configuration (v0.8.0 — macOS-inspired top bar for wls-wm & Wayland)\n"
     "# Lookup order:\n"
     "#   1. --config <path> (or -c <path>)\n"
     "#   2. $WLS_TOPBAR_CONFIG (fallback: $SCROLLTB_CONFIG)\n"
@@ -36,11 +36,13 @@ static const char *DEFAULT_CONFIG_TEXT =
     "show_ram        = true\n"
     "show_net        = true\n"
     "show_volume     = true\n"
+    "show_mic        = true\n"
     "show_brightness = true\n"
     "show_battery    = true\n"
     "battery_detailed = true\n"
     "show_kb_layout  = false\n"
     "# output        = DP-1\n"
+    "# status_file   = /tmp/wls-status.txt\n"
     "\n"
     "# Optional left-click shell hooks (empty = built-in click behavior)\n"
     "# on_click_wifi       = nm-connection-editor\n"
@@ -49,7 +51,9 @@ static const char *DEFAULT_CONFIG_TEXT =
     "# on_click_battery    = foot -e powertop\n"
     "# on_click_clock      = gsimplecal\n"
     "# on_click_volume     = pavucontrol\n"
-    "# on_click_brightness = brightnessctl set 50%\n";
+    "# on_click_brightness = brightnessctl set 50%\n"
+    "# on_click_kb_layout  = wls-wm-msg action switch-kb-layout\n"
+    "# on_click_status     = notify-send status\n";
 
 static char *trim(char *s) {
     while (*s && isspace((unsigned char)*s)) s++;
@@ -106,6 +110,7 @@ void stb_config_free(struct stb_config *cfg) {
     free(cfg->font_path);           cfg->font_path = NULL;
     free(cfg->font_bold_path);      cfg->font_bold_path = NULL;
     free(cfg->output);              cfg->output = NULL;
+    free(cfg->status_file);         cfg->status_file = NULL;
     free(cfg->on_click_wifi);       cfg->on_click_wifi = NULL;
     free(cfg->on_click_cpu);        cfg->on_click_cpu = NULL;
     free(cfg->on_click_ram);        cfg->on_click_ram = NULL;
@@ -113,6 +118,8 @@ void stb_config_free(struct stb_config *cfg) {
     free(cfg->on_click_clock);      cfg->on_click_clock = NULL;
     free(cfg->on_click_volume);     cfg->on_click_volume = NULL;
     free(cfg->on_click_brightness); cfg->on_click_brightness = NULL;
+    free(cfg->on_click_kb_layout);  cfg->on_click_kb_layout = NULL;
+    free(cfg->on_click_status);     cfg->on_click_status = NULL;
     free(cfg->path);                cfg->path = NULL;
 }
 
@@ -140,6 +147,7 @@ void stb_config_init_defaults(struct stb_config *cfg) {
     cfg->show_ram         = true;
     cfg->show_net         = true;
     cfg->show_volume      = true;
+    cfg->show_mic         = true;
     cfg->show_brightness  = true;
     cfg->show_battery     = true;
     cfg->battery_detailed = true;
@@ -240,6 +248,8 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
             if (!parse_bool(val, &next.show_net)) { ok = false; break; }
         } else if (streq_ci(key, "show_volume")) {
             if (!parse_bool(val, &next.show_volume)) { ok = false; break; }
+        } else if (streq_ci(key, "show_mic")) {
+            if (!parse_bool(val, &next.show_mic)) { ok = false; break; }
         } else if (streq_ci(key, "show_brightness")) {
             if (!parse_bool(val, &next.show_brightness)) { ok = false; break; }
         } else if (streq_ci(key, "show_battery")) {
@@ -250,6 +260,8 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
             if (!parse_bool(val, &next.show_kb_layout)) { ok = false; break; }
         } else if (streq_ci(key, "output")) {
             set_opt_str(&next.output, streq_ci(val, "auto") ? NULL : val);
+        } else if (streq_ci(key, "status_file")) {
+            set_opt_str(&next.status_file, val);
         } else if (streq_ci(key, "on_click_wifi")) {
             set_opt_str(&next.on_click_wifi, val);
         } else if (streq_ci(key, "on_click_cpu")) {
@@ -264,6 +276,10 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
             set_opt_str(&next.on_click_volume, val);
         } else if (streq_ci(key, "on_click_brightness")) {
             set_opt_str(&next.on_click_brightness, val);
+        } else if (streq_ci(key, "on_click_kb_layout")) {
+            set_opt_str(&next.on_click_kb_layout, val);
+        } else if (streq_ci(key, "on_click_status")) {
+            set_opt_str(&next.on_click_status, val);
         } else {
             fprintf(stderr, "[wls-topbar] %s:%d: unknown key '%s'\n", path, lineno, key);
             ok = false;
@@ -334,4 +350,70 @@ bool stb_config_load_auto(struct stb_config *cfg, const char *override_path) {
         stb_config_load_file(cfg, path);
     }
     return true;
+}
+
+void stb_splice_clock_seconds(const char *fmt, char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    if (!fmt || fmt[0] == '\0') {
+        snprintf(out, cap, "%%a %%b %%e  %%H:%%M:%%S");
+        return;
+    }
+
+    /* If format already includes seconds (%S, %T, %X, %r), preserve it verbatim */
+    for (const char *p = fmt; *p; p++) {
+        if (*p == '%' && p[1] != '\0') {
+            if (p[1] == '%') {
+                p++;
+                continue;
+            }
+            if (p[1] == 'S' || p[1] == 'T' || p[1] == 'X' || p[1] == 'r') {
+                snprintf(out, cap, "%s", fmt);
+                return;
+            }
+        }
+    }
+
+    /* Splice :%S after %H:%M, %I:%M, %k:%M, %l:%M, or expand %R -> %H:%M:%S */
+    size_t pos = 0;
+    bool spliced = false;
+    for (const char *p = fmt; *p && pos + 1 < cap; ) {
+        if (p[0] == '%' && p[1] == '%') {
+            if (pos + 2 < cap) {
+                out[pos++] = '%';
+                out[pos++] = '%';
+            }
+            p += 2;
+            continue;
+        }
+        if (!spliced && p[0] == '%' &&
+            (p[1] == 'H' || p[1] == 'I' || p[1] == 'k' || p[1] == 'l') &&
+            p[2] == ':' && p[3] == '%' && p[4] == 'M') {
+            static const char sec[] = ":%S";
+            if (pos + 5 + 3 < cap) {
+                memcpy(out + pos, p, 5);
+                pos += 5;
+                memcpy(out + pos, sec, 3);
+                pos += 3;
+                spliced = true;
+                p += 5;
+                continue;
+            }
+        }
+        if (!spliced && p[0] == '%' && p[1] == 'R') {
+            static const char hms[] = "%H:%M:%S";
+            if (pos + 8 < cap) {
+                memcpy(out + pos, hms, 8);
+                pos += 8;
+                spliced = true;
+                p += 2;
+                continue;
+            }
+        }
+        out[pos++] = *p++;
+    }
+    out[pos] = '\0';
+
+    if (!spliced) {
+        snprintf(out, cap, "%%a %%b %%e  %%H:%%M:%%S");
+    }
 }

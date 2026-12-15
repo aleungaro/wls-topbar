@@ -1,4 +1,4 @@
-.TH WLS-TOPBAR 1 "2026-12-14" "wls-topbar 0.5.0" "User Commands"
+.TH WLS-TOPBAR 1 "2026-12-15" "wls-topbar 0.8.0" "User Commands"
 .SH NAME
 wls-topbar \- Wayland Simple Topbar (minimal macOS-inspired Wayland top bar)
 .SH SYNOPSIS
@@ -60,11 +60,13 @@ workspace.
 Centered date and time formatted with \fBstrftime\fR(3) via \fBclock_format\fR.
 .TP
 .B System tray gadgets (right)
-Optional \fBkb_layout\fR pill, 4-bar CPU micro-meter, RAM usage, network
-status (Wi-Fi/Ethernet), battery status (percentage, AC state, ETA, and
-Watts), backlight brightness (\fI/sys/class/backlight/*\fR, automatically
-hidden when no backlight device exists), and PipeWire/WirePlumber volume
-status.
+Optional clickable \fBkb_layout\fR pill, optional \fBinotify\fR-watched
+\fBstatus_file\fR pill, 4-bar CPU micro-meter, RAM usage, network status
+(Wi-Fi/Ethernet/VPN), battery status (percentage, AC state, ETA, and Watts),
+backlight brightness (\fI/sys/class/backlight/*\fR, automatically hidden when
+no backlight device exists), PipeWire/WirePlumber volume status, and an
+auto-hidden \fBMic Off\fR badge shown only when the default audio source is
+muted.
 .SH INTERACTIONS
 .TP
 .B Brand mark
@@ -82,7 +84,15 @@ down.
 Scroll focuses the left or right column in \fBwls-wm\fR.
 .TP
 .B Center clock
-Left-click toggles seconds display, or runs \fBon_click_clock\fR if set.
+Left-click toggles seconds display (preserving \fBclock_format\fR by splicing
+\fB:%S\fR), or runs \fBon_click_clock\fR if set.
+.TP
+.B Keyboard layout pill
+Left-click sends \fBswitch-kb-layout\fR to \fBwls-wm\fR, or runs
+\fBon_click_kb_layout\fR if set.
+.TP
+.B Status file pill
+Left-click runs \fBon_click_status\fR when configured.
 .TP
 .B CPU micro-meter
 Left-click toggles numeric percentage readout, or runs \fBon_click_cpu\fR if
@@ -100,10 +110,11 @@ Scroll adjusts brightness by \fB\[+-]5%\fR asynchronously via
 \fBbrightnessctl\fR(1); left-click refreshes brightness and runs
 \fBon_click_brightness\fR if set.
 .TP
-.B Volume
+.B Volume & Mic
 Scroll adjusts volume by \fB\[+-]5%\fR asynchronously via \fBwpctl\fR(1);
 left-click or middle-click toggles mute (left-click runs
-\fBon_click_volume\fR if set).
+\fBon_click_volume\fR if set). Clicking the \fBMic Off\fR badge unmutes
+\fB@DEFAULT_AUDIO_SOURCE@\fR.
 .SH SIGNALS
 .TP
 .B SIGUSR1
@@ -151,8 +162,9 @@ UI color palette in \fB#RRGGBB\fR or \fB#RRGGBBAA\fR format.
 .B clock_seconds
 Show seconds in the center clock on startup (default: \fBfalse\fR).
 .TP
-.BR show_title ", " show_workspaces ", " show_cpu ", " show_ram ", " show_net ", " show_volume ", " show_brightness ", " show_battery
-Enable or disable individual widgets (all default to \fBtrue\fR).
+.BR show_title ", " show_workspaces ", " show_cpu ", " show_ram ", " show_net ", " show_volume ", " show_mic ", " show_brightness ", " show_battery
+Enable or disable individual widgets (all default to \fBtrue\fR;
+\fBshow_mic\fR is auto-hidden unless the default audio source is muted).
 .TP
 .B cpu_interval
 CPU sampling interval in seconds, \fB1\fR to \fB60\fR (default: \fB5\fR).
@@ -169,7 +181,12 @@ Show the active keyboard layout pill reported by \fBwls-wm\fR (default:
 Wayland output name to bind to, or \fBauto\fR for the compositor default.
 Overridden by \fB\-o\fR/\fB\-\-output\fR.
 .TP
-.BR on_click_wifi ", " on_click_cpu ", " on_click_ram ", " on_click_battery ", " on_click_clock ", " on_click_volume ", " on_click_brightness
+.B status_file
+Optional path to a plain text file watched via Linux \fBinotify\fR(7). Its
+first line (capped to 64 bytes, UTF-8 safe) is rendered as a subtle pill
+before system metrics. Empty by default (hidden, zero cost).
+.TP
+.BR on_click_wifi ", " on_click_cpu ", " on_click_ram ", " on_click_battery ", " on_click_clock ", " on_click_volume ", " on_click_brightness ", " on_click_kb_layout ", " on_click_status
 Optional shell commands executed via \fB/bin/sh \-c\fR when the corresponding
 widget is left-clicked. When empty or unset, the built-in click action is used.
 .SH ENVIRONMENT

@@ -18,33 +18,42 @@ static void test_config_parser(void) {
     assert(cfg.accent_color.r == 0x7F && cfg.accent_color.g == 0xC8);
     assert(cfg.show_title && cfg.show_workspaces && cfg.show_cpu && cfg.show_ram);
     assert(cfg.show_brightness);
+    assert(cfg.show_mic);
     assert(!cfg.show_kb_layout);
     assert(cfg.output == NULL);
+    assert(cfg.status_file == NULL);
     assert(cfg.on_click_wifi == NULL && cfg.on_click_cpu == NULL &&
            cfg.on_click_ram == NULL && cfg.on_click_battery == NULL &&
            cfg.on_click_clock == NULL && cfg.on_click_volume == NULL &&
-           cfg.on_click_brightness == NULL);
+           cfg.on_click_brightness == NULL && cfg.on_click_kb_layout == NULL &&
+           cfg.on_click_status == NULL);
 
-    /* v0.3.0 & v0.4.0: show_kb_layout, show_brightness, output & on_click_* hooks + transactional reload */
+    /* v0.3.0..v0.8.0: show_kb_layout, show_brightness, show_mic, status_file, output & on_click_* hooks */
     const char *v04 = "/tmp/wls_topbar_v04.conf";
     FILE *fv = fopen(v04, "w");
     assert(fv);
     fprintf(fv,
             "show_kb_layout = true\n"
             "show_brightness = false\n"
+            "show_mic = false\n"
             "output = DP-1\n"
+            "status_file = /tmp/wls_status.txt\n"
             "on_click_wifi = nm-connection-editor\n"
             "on_click_cpu = foot -e btop\n"
             "on_click_ram = foot -e htop\n"
             "on_click_battery = foot -e powertop\n"
             "on_click_clock = gsimplecal\n"
             "on_click_volume = pavucontrol\n"
-            "on_click_brightness = brightnessctl set 50%%\n");
+            "on_click_brightness = brightnessctl set 50%%\n"
+            "on_click_kb_layout = wls-wm-msg action switch-kb-layout\n"
+            "on_click_status = notify-send status\n");
     fclose(fv);
     assert(stb_config_load_file(&cfg, v04));
     assert(cfg.show_kb_layout);
     assert(!cfg.show_brightness);
+    assert(!cfg.show_mic);
     assert(cfg.output && strcmp(cfg.output, "DP-1") == 0);
+    assert(cfg.status_file && strcmp(cfg.status_file, "/tmp/wls_status.txt") == 0);
     assert(cfg.on_click_wifi && strcmp(cfg.on_click_wifi, "nm-connection-editor") == 0);
     assert(cfg.on_click_cpu && strcmp(cfg.on_click_cpu, "foot -e btop") == 0);
     assert(cfg.on_click_ram && strcmp(cfg.on_click_ram, "foot -e htop") == 0);
@@ -52,6 +61,8 @@ static void test_config_parser(void) {
     assert(cfg.on_click_clock && strcmp(cfg.on_click_clock, "gsimplecal") == 0);
     assert(cfg.on_click_volume && strcmp(cfg.on_click_volume, "pavucontrol") == 0);
     assert(cfg.on_click_brightness && strcmp(cfg.on_click_brightness, "brightnessctl set 50%") == 0);
+    assert(cfg.on_click_kb_layout && strcmp(cfg.on_click_kb_layout, "wls-wm-msg action switch-kb-layout") == 0);
+    assert(cfg.on_click_status && strcmp(cfg.on_click_status, "notify-send status") == 0);
     unlink(v04);
 
     /* output = auto clears target output cleanly */
@@ -65,13 +76,16 @@ static void test_config_parser(void) {
     assert(cfg.show_brightness);
     unlink(v04_auto);
 
-    /* Reloading default config.conf clears hooks & resets show_kb_layout cleanly */
+    /* Reloading default config.conf clears hooks & resets show_kb_layout/show_mic/status_file cleanly */
     assert(stb_config_load_file(&cfg, "config.conf"));
     assert(!cfg.show_kb_layout);
     assert(cfg.show_brightness);
+    assert(cfg.show_mic);
     assert(cfg.output == NULL);
+    assert(cfg.status_file == NULL);
     assert(cfg.on_click_wifi == NULL && cfg.on_click_volume == NULL &&
-           cfg.on_click_brightness == NULL);
+           cfg.on_click_brightness == NULL && cfg.on_click_kb_layout == NULL &&
+           cfg.on_click_status == NULL);
 
     const char *bad = "/tmp/wls_topbar_bad.conf";
     FILE *f = fopen(bad, "w");
@@ -176,7 +190,33 @@ static void test_ipc_json_parser(void) {
     assert(stb_ipc_parse_state_json(kb_sample2, &st));
     assert(strcmp(st.kb_layout, "us") == 0);
     assert(!st.focused_maximized);
-    printf("[PASS] wls-topbar NDJSON IPC state parser, kb_layout & unescaping\n");
+    assert(!st.has_urgent);
+
+    /* v0.8.0: urgent indicator parsing (top-level & per-workspace) */
+    const char *urg_top =
+        "{\"type\":\"state\",\"urgent\":true,\"kb_layout\":\"us\",\"workspace_index\":0,\"workspace_count\":2,"
+        "\"workspaces\":[{\"index\":0,\"active\":true,\"columns\":1,\"focused_column\":0},"
+        "{\"index\":1,\"active\":false,\"columns\":1,\"focused_column\":0}]}";
+    assert(stb_ipc_parse_state_json(urg_top, &st));
+    assert(st.has_urgent);
+    assert(!stb_ipc_parse_state_json(urg_top, &st));
+
+    const char *urg_false =
+        "{\"type\":\"state\",\"urgent\":false,\"kb_layout\":\"us\",\"workspace_index\":0,\"workspace_count\":2,"
+        "\"workspaces\":[{\"index\":0,\"active\":true,\"columns\":1,\"focused_column\":0},"
+        "{\"index\":1,\"active\":false,\"columns\":1,\"focused_column\":0}]}";
+    assert(stb_ipc_parse_state_json(urg_false, &st));
+    assert(!st.has_urgent);
+
+    const char *urg_ws =
+        "{\"type\":\"state\",\"urgent\":false,\"kb_layout\":\"us\",\"workspace_index\":0,\"workspace_count\":2,"
+        "\"workspaces\":[{\"index\":0,\"active\":true,\"urgent\":false,\"columns\":1,\"focused_column\":0},"
+        "{\"index\":1,\"active\":false,\"urgent\":true,\"columns\":1,\"focused_column\":0}]}";
+    assert(stb_ipc_parse_state_json(urg_ws, &st));
+    assert(st.has_urgent);
+    assert(!st.workspaces[0].urgent && st.workspaces[1].urgent);
+
+    printf("[PASS] wls-topbar NDJSON IPC state parser, kb_layout, urgent & unescaping\n");
 }
 
 static void test_sysinfo_probes(void) {
@@ -329,11 +369,91 @@ static void test_sysinfo_safety_and_gating(void) {
     printf("[PASS] wls-topbar CPU/battery/brightness/net safety guards & config show_* probe gating\n");
 }
 
+static void test_clock_and_status_file(void) {
+    char out[80];
+
+    /* v0.8.0: clock_format seconds splicing */
+    stb_splice_clock_seconds("%a %b %e  %H:%M", out, sizeof(out));
+    assert(strcmp(out, "%a %b %e  %H:%M:%S") == 0);
+
+    stb_splice_clock_seconds("%I:%M %p", out, sizeof(out));
+    assert(strcmp(out, "%I:%M:%S %p") == 0);
+
+    stb_splice_clock_seconds("%Y-%m-%d %H:%M", out, sizeof(out));
+    assert(strcmp(out, "%Y-%m-%d %H:%M:%S") == 0);
+
+    stb_splice_clock_seconds("%H:%M:%S", out, sizeof(out));
+    assert(strcmp(out, "%H:%M:%S") == 0);
+
+    stb_splice_clock_seconds("%T", out, sizeof(out));
+    assert(strcmp(out, "%T") == 0);
+
+    stb_splice_clock_seconds("%a %R", out, sizeof(out));
+    assert(strcmp(out, "%a %H:%M:%S") == 0);
+
+    stb_splice_clock_seconds("%%H:%M %H:%M", out, sizeof(out));
+    assert(strcmp(out, "%%H:%M %H:%M:%S") == 0);
+
+    stb_splice_clock_seconds("", out, sizeof(out));
+    assert(strcmp(out, "%a %b %e  %H:%M:%S") == 0);
+
+    stb_splice_clock_seconds(NULL, out, sizeof(out));
+    assert(strcmp(out, "%a %b %e  %H:%M:%S") == 0);
+
+    /* v0.8.0: status_file first-line reading, \r\n strip, 64-byte cap & UTF-8 safety */
+    const char *st_path = "/tmp/wls_topbar_status_test.txt";
+    char st_buf[65] = { 0 };
+
+    FILE *f = fopen(st_path, "w");
+    assert(f);
+    fprintf(f, "Focus 25m\r\nsecond line ignored\n");
+    fclose(f);
+    assert(stb_read_status_file(st_path, st_buf, sizeof(st_buf)));
+    assert(strcmp(st_buf, "Focus 25m") == 0);
+    /* Re-reading identical content returns false */
+    assert(!stb_read_status_file(st_path, st_buf, sizeof(st_buf)));
+
+    /* 62 ASCII chars + 3-byte UTF-8 Euro sign (0xE2 0x82 0xAC) -> split at byte 64 must trim back to 62 */
+    f = fopen(st_path, "wb");
+    assert(f);
+    for (int i = 0; i < 62; i++) fputc('a', f);
+    fputc(0xE2, f);
+    fputc(0x82, f);
+    fputc(0xAC, f);
+    fputc('\n', f);
+    fclose(f);
+    assert(stb_read_status_file(st_path, st_buf, sizeof(st_buf)));
+    assert(strlen(st_buf) == 62);
+
+    /* 61 ASCII chars + 3-byte UTF-8 Euro sign fits completely in 64 bytes */
+    f = fopen(st_path, "wb");
+    assert(f);
+    for (int i = 0; i < 61; i++) fputc('b', f);
+    fputc(0xE2, f);
+    fputc(0x82, f);
+    fputc(0xAC, f);
+    fclose(f);
+    assert(stb_read_status_file(st_path, st_buf, sizeof(st_buf)));
+    assert(strlen(st_buf) == 64);
+    assert((unsigned char)st_buf[61] == 0xE2 &&
+           (unsigned char)st_buf[62] == 0x82 &&
+           (unsigned char)st_buf[63] == 0xAC);
+
+    unlink(st_path);
+    /* Missing file clears status cleanly */
+    assert(stb_read_status_file(st_path, st_buf, sizeof(st_buf)));
+    assert(st_buf[0] == '\0');
+    assert(!stb_read_status_file(st_path, st_buf, sizeof(st_buf)));
+
+    printf("[PASS] wls-topbar clock_format seconds splicing & UTF-8 safe status_file reader\n");
+}
+
 int main(void) {
     test_config_parser();
     test_ipc_json_parser();
     test_sysinfo_probes();
     test_sysinfo_safety_and_gating();
-    printf("All wls-topbar v0.7.0 tests passed!\n");
+    test_clock_and_status_file();
+    printf("All wls-topbar v0.8.0 tests passed!\n");
     return 0;
 }

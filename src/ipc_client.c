@@ -130,6 +130,7 @@ bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out) {
 
     parse_json_bool(line, end, "overview", &next.overview);
     parse_json_bool(line, end, "fullscreen", &next.fullscreen);
+    parse_json_bool(line, end, "urgent", &next.has_urgent);
     parse_json_int(line, end, "workspace_index", &next.workspace_index);
     parse_json_int(line, end, "workspace_count", &next.workspace_count);
     parse_json_str(line, end, "kb_layout", next.kb_layout, sizeof(next.kb_layout));
@@ -163,8 +164,12 @@ bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out) {
                 wsi->focused_column = -1;
                 parse_json_int(p, obj_end, "index", &wsi->index);
                 parse_json_bool(p, obj_end, "active", &wsi->active);
+                parse_json_bool(p, obj_end, "urgent", &wsi->urgent);
                 parse_json_int(p, obj_end, "columns", &wsi->columns);
                 parse_json_int(p, obj_end, "focused_column", &wsi->focused_column);
+                if (wsi->urgent) {
+                    next.has_urgent = true;
+                }
                 next.ws_len++;
                 p = obj_end + 1;
             }

@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/signalfd.h>
 #include <sys/timerfd.h>
@@ -93,8 +94,11 @@ struct stb_display_snap {
     bool has_volume;
     int vol_pct;
     bool vol_muted;
+    bool has_mic;
+    bool mic_muted;
     bool has_brightness;
     int brightness_pct;
+    char status_text[65];
 };
 
 struct stb_app {
@@ -110,6 +114,10 @@ struct stb_app {
     int tfd;
     int rt_tfd;
     int sfd;
+    int status_ifd;
+    int status_wd;
+    char status_path[512];
+    char status_base[256];
     pid_t hook_pids[STB_MAX_HOOK_PIDS];
 
     /* Wayland client globals & objects */
@@ -310,6 +318,101 @@ static bool opt_str_eq(const char *a, const char *b) {
     return strcmp(a, b) == 0;
 }
 
+static void close_status_watch(struct stb_app *app) {
+    if (!app) return;
+    if (app->status_ifd >= 0) {
+        close(app->status_ifd);
+        app->status_ifd = -1;
+    }
+    app->status_wd = -1;
+    app->status_path[0] = '\0';
+    app->status_base[0] = '\0';
+}
+
+static void setup_status_watch(struct stb_app *app) {
+    if (!app) return;
+    close_status_watch(app);
+
+    const char *raw = app->config.status_file;
+    if (!raw || raw[0] == '\0') {
+        app->sys.status_text[0] = '\0';
+        return;
+    }
+
+    if (raw[0] == '~' && raw[1] == '/') {
+        const char *home = getenv("HOME");
+        if (home && home[0] != '\0') {
+            snprintf(app->status_path, sizeof(app->status_path), "%s%s", home, raw + 1);
+        } else {
+            snprintf(app->status_path, sizeof(app->status_path), "%s", raw);
+        }
+    } else {
+        snprintf(app->status_path, sizeof(app->status_path), "%s", raw);
+    }
+
+    char dir[512];
+    const char *slash = strrchr(app->status_path, '/');
+    if (!slash) {
+        snprintf(dir, sizeof(dir), ".");
+        snprintf(app->status_base, sizeof(app->status_base), "%s", app->status_path);
+    } else if (slash == app->status_path) {
+        snprintf(dir, sizeof(dir), "/");
+        snprintf(app->status_base, sizeof(app->status_base), "%s", slash + 1);
+    } else {
+        size_t dlen = (size_t)(slash - app->status_path);
+        if (dlen >= sizeof(dir)) dlen = sizeof(dir) - 1u;
+        memcpy(dir, app->status_path, dlen);
+        dir[dlen] = '\0';
+        snprintf(app->status_base, sizeof(app->status_base), "%s", slash + 1);
+    }
+
+    (void)stb_read_status_file(app->status_path, app->sys.status_text, sizeof(app->sys.status_text));
+
+    if (app->status_base[0] == '\0') return;
+    app->status_ifd = inotify_init1(IN_NONBLOCK | IN_CLOEXEC);
+    if (app->status_ifd < 0) return;
+
+    uint32_t mask = IN_CLOSE_WRITE | IN_MOVED_TO | IN_CREATE | IN_DELETE |
+                    IN_MOVED_FROM | IN_MODIFY;
+    app->status_wd = inotify_add_watch(app->status_ifd, dir, mask);
+    if (app->status_wd < 0) {
+        close(app->status_ifd);
+        app->status_ifd = -1;
+    }
+}
+
+static bool poll_status_inotify(struct stb_app *app) {
+    if (!app || app->status_ifd < 0) return false;
+    union {
+        struct inotify_event ev;
+        char buf[4096];
+    } u;
+    bool reread = false;
+    for (;;) {
+        ssize_t n = read(app->status_ifd, u.buf, sizeof(u.buf));
+        if (n <= 0) {
+            if (n < 0 && errno == EINTR) continue;
+            break;
+        }
+        size_t off = 0;
+        while (off + sizeof(struct inotify_event) <= (size_t)n) {
+            struct inotify_event ev;
+            memcpy(&ev, u.buf + off, sizeof(ev));
+            if (ev.mask & IN_Q_OVERFLOW) {
+                reread = true;
+            } else if (ev.len > 0 && off + sizeof(ev) + ev.len <= (size_t)n) {
+                const char *name = u.buf + off + sizeof(ev);
+                if (strncmp(name, app->status_base, ev.len) == 0) {
+                    reread = true;
+                }
+            }
+            off += sizeof(ev) + ev.len;
+        }
+    }
+    if (!reread) return false;
+    return stb_read_status_file(app->status_path, app->sys.status_text, sizeof(app->sys.status_text));
+}
+
 static void reload_config(struct stb_app *app) {
     int old_height = app->config.height;
     char *old_font = app->config.font_path ? strdup(app->config.font_path) : NULL;
@@ -366,10 +469,14 @@ static void reload_config(struct stb_app *app) {
     app->bat_detailed = app->config.battery_detailed;
     update_timerfd(app->tfd, app->show_seconds, app->config.cpu_interval);
 
+    setup_status_watch(app);
+    app->sys.wpctl_missing = false;
+
     uint64_t now_ms = monotonic_ms();
     app->last_sys_update_ms = now_ms;
-    stb_sysinfo_update(&app->sys, &app->config, true, app->config.show_volume);
-    if (app->config.show_volume) {
+    bool probe_audio = app->config.show_volume || app->config.show_mic;
+    stb_sysinfo_update(&app->sys, &app->config, true, probe_audio);
+    if (probe_audio) {
         app->last_vol_probe_ms = now_ms;
     }
 
@@ -407,10 +514,15 @@ static void capture_display_snap(const struct stb_app *app, struct stb_display_s
         snap->vol_pct = app->sys.vol_pct;
         snap->vol_muted = app->sys.vol_muted;
     }
+    if (app->config.show_mic && app->sys.has_mic) {
+        snap->has_mic = true;
+        snap->mic_muted = app->sys.mic_muted;
+    }
     if (app->config.show_brightness && app->sys.has_brightness) {
         snap->has_brightness = true;
         snap->brightness_pct = app->sys.brightness_pct;
     }
+    snprintf(snap->status_text, sizeof(snap->status_text), "%s", app->sys.status_text);
 }
 
 /* ---------- Triple-Buffered wl_shm Management ---------- */
@@ -716,6 +828,25 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
             stb_sysinfo_toggle_mute(&app->sys);
         }
         break;
+    case STB_HIT_MIC:
+        if (button == 0x110u /* BTN_LEFT */ || button == 0x112u /* BTN_MIDDLE */) {
+            stb_sysinfo_toggle_mic_mute(&app->sys);
+        }
+        break;
+    case STB_HIT_KB_LAYOUT:
+        if (button == 0x110u /* BTN_LEFT */) {
+            if (app->config.on_click_kb_layout) {
+                spawn_shell_hook(app, app->config.on_click_kb_layout);
+            } else {
+                stb_ipc_send_action(&app->ipc, "switch-kb-layout");
+            }
+        }
+        break;
+    case STB_HIT_STATUS:
+        if (button == 0x110u /* BTN_LEFT */ && app->config.on_click_status) {
+            spawn_shell_hook(app, app->config.on_click_status);
+        }
+        break;
     case STB_HIT_BRIGHTNESS:
         if (button == 0x110u /* BTN_LEFT */) {
             if (app->config.on_click_brightness) {
@@ -859,6 +990,20 @@ static void on_seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !app->pointer) {
         app->pointer = wl_seat_get_pointer(seat);
         wl_pointer_add_listener(app->pointer, &ptr_listener, app);
+    } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && app->pointer) {
+        if (app->ptr_bar) {
+            update_hover(app->ptr_bar, false, 0.0);
+            app->ptr_bar = NULL;
+        }
+        app->axis_accum = 0.0;
+        app->axis_discrete_pending = 0;
+        app->axis_got_discrete = false;
+        if (app->seat_ver >= 3u) {
+            wl_pointer_release(app->pointer);
+        } else {
+            wl_pointer_destroy(app->pointer);
+        }
+        app->pointer = NULL;
     }
 }
 static void on_seat_name(void *d, struct wl_seat *s, const char *n) { (void)d; (void)s; (void)n; }
@@ -1198,6 +1343,8 @@ int main(int argc, char **argv) {
     app.tfd = -1;
     app.rt_tfd = -1;
     app.sfd = -1;
+    app.status_ifd = -1;
+    app.status_wd = -1;
     app.ipc_retry_ms = 2000u;
     app.cfg_override = cfg_path;
     app.sock_override = sock_path;
@@ -1225,6 +1372,7 @@ int main(int argc, char **argv) {
     }
 
     stb_sysinfo_init_cfg(&app.sys, &app.config);
+    setup_status_watch(&app);
     stb_ipc_init(&app.ipc);
     if (!stb_ipc_connect(&app.ipc, app.sock_override)) {
         app.ipc_next_retry_ms = monotonic_ms() + app.ipc_retry_ms;
@@ -1234,6 +1382,7 @@ int main(int argc, char **argv) {
     app.display = wl_display_connect(NULL);
     if (!app.display) {
         fprintf(stderr, "[wls-topbar] failed to connect to Wayland display\n");
+        close_status_watch(&app);
         if (app.sfd >= 0) close(app.sfd);
         stb_sysinfo_destroy(&app.sys);
         stb_ipc_disconnect(&app.ipc);
@@ -1277,12 +1426,15 @@ int main(int argc, char **argv) {
 
     wl_display_roundtrip(app.display);
 
-    /* Start initial volume probe asynchronously AFTER Wayland connect */
+    /* Start initial audio probes asynchronously AFTER Wayland connect */
     uint64_t start_ms = monotonic_ms();
     app.last_sys_update_ms = start_ms;
     app.last_vol_probe_ms = start_ms;
     if (app.config.show_volume) {
         stb_sysinfo_probe_volume_async(&app.sys);
+    }
+    if (app.config.show_mic) {
+        stb_sysinfo_probe_mic_async(&app.sys);
     }
 
     /* Timerfd: 1s when show_seconds is enabled, cpu_interval (default 5s) otherwise */
@@ -1315,7 +1467,7 @@ int main(int argc, char **argv) {
             break;
         }
 
-        struct pollfd pfds[7];
+        struct pollfd pfds[8];
         nfds_t nfds = 0;
         nfds_t idx_wl = nfds++;
         pfds[idx_wl] = (struct pollfd){ .fd = wl_fd, .events = POLLIN };
@@ -1350,6 +1502,11 @@ int main(int argc, char **argv) {
         if (bri_fd >= 0) {
             idx_bri = nfds++;
             pfds[idx_bri] = (struct pollfd){ .fd = bri_fd, .events = POLLIN };
+        }
+        nfds_t idx_status = (nfds_t)-1;
+        if (app.status_ifd >= 0) {
+            idx_status = nfds++;
+            pfds[idx_status] = (struct pollfd){ .fd = app.status_ifd, .events = POLLIN };
         }
 
         int pr = poll(pfds, nfds, -1);
@@ -1400,6 +1557,12 @@ int main(int argc, char **argv) {
             }
         }
 
+        if (idx_status != (nfds_t)-1 && (pfds[idx_status].revents & POLLIN)) {
+            if (poll_status_inotify(&app)) {
+                mark_all_bars_redraw(&app);
+            }
+        }
+
         if (idx_rt != (nfds_t)-1 && (pfds[idx_rt].revents & POLLIN)) {
             uint64_t exp = 0;
             ssize_t rn = read(app.rt_tfd, &exp, sizeof(exp));
@@ -1407,8 +1570,9 @@ int main(int argc, char **argv) {
                 arm_realtime_cancel_timer(app.rt_tfd);
                 uint64_t now_ms = monotonic_ms();
                 app.last_sys_update_ms = now_ms;
-                stb_sysinfo_update(&app.sys, &app.config, true, app.config.show_volume);
-                if (app.config.show_volume) {
+                bool probe_audio = app.config.show_volume || app.config.show_mic;
+                stb_sysinfo_update(&app.sys, &app.config, true, probe_audio);
+                if (probe_audio) {
                     app.last_vol_probe_ms = now_ms;
                 }
                 mark_all_bars_redraw(&app);
@@ -1431,8 +1595,9 @@ int main(int argc, char **argv) {
             } else if (got_usr1) {
                 uint64_t now_ms = monotonic_ms();
                 app.last_sys_update_ms = now_ms;
-                stb_sysinfo_update(&app.sys, &app.config, true, app.config.show_volume);
-                if (app.config.show_volume) {
+                bool probe_audio = app.config.show_volume || app.config.show_mic;
+                stb_sysinfo_update(&app.sys, &app.config, true, probe_audio);
+                if (probe_audio) {
                     app.last_vol_probe_ms = now_ms;
                 }
                 struct stb_display_snap cur_snap;
@@ -1461,9 +1626,15 @@ int main(int argc, char **argv) {
                     app.last_sys_update_ms = now_ms;
                     stb_sysinfo_update(&app.sys, &app.config, false, false);
                 }
-                if (app.config.show_volume && now_ms - app.last_vol_probe_ms >= 60000u) {
+                if ((app.config.show_volume || app.config.show_mic) &&
+                    now_ms - app.last_vol_probe_ms >= 60000u) {
                     app.last_vol_probe_ms = now_ms;
-                    stb_sysinfo_probe_volume_async(&app.sys);
+                    if (app.config.show_volume) {
+                        stb_sysinfo_probe_volume_async(&app.sys);
+                    }
+                    if (app.config.show_mic) {
+                        stb_sysinfo_probe_mic_async(&app.sys);
+                    }
                 }
                 /* Only redraw if visible clock/sysinfo display state changed */
                 struct stb_display_snap cur_snap;
@@ -1491,6 +1662,7 @@ int main(int argc, char **argv) {
 
 cleanup:
     reap_hook_pids(&app);
+    close_status_watch(&app);
     if (app.tfd >= 0) close(app.tfd);
     if (app.rt_tfd >= 0) close(app.rt_tfd);
     if (app.sfd >= 0) close(app.sfd);
@@ -1503,7 +1675,10 @@ cleanup:
             app.outputs[i].wl_out = NULL;
         }
     }
-    if (app.pointer) wl_pointer_destroy(app.pointer);
+    if (app.pointer) {
+        if (app.seat_ver >= 3u) wl_pointer_release(app.pointer);
+        else wl_pointer_destroy(app.pointer);
+    }
     if (app.seat) wl_seat_destroy(app.seat);
     if (app.viewporter) wp_viewporter_destroy(app.viewporter);
     if (app.fscale_mgr) wp_fractional_scale_manager_v1_destroy(app.fscale_mgr);
