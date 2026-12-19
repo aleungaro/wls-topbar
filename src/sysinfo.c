@@ -1045,7 +1045,7 @@ bool stb_read_status_file(const char *path, char *out, size_t cap) {
     next[0] = '\0';
 
     if (path && path[0] != '\0') {
-        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
         if (fd >= 0) {
             struct stat st;
             if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {

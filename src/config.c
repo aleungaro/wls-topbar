@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,9 +47,9 @@ static const char *DEFAULT_CONFIG_TEXT =
     "\n"
     "# Optional left-click shell hooks (empty = built-in click behavior)\n"
     "# on_click_wifi       = nm-connection-editor\n"
-    "# on_click_cpu        = foot -e btop\n"
-    "# on_click_ram        = foot -e btop\n"
-    "# on_click_battery    = foot -e powertop\n"
+    "# on_click_cpu        = wls-term -e btop\n"
+    "# on_click_ram        = wls-term -e btop\n"
+    "# on_click_battery    = wls-term -e powertop\n"
     "# on_click_clock      = gsimplecal\n"
     "# on_click_volume     = pavucontrol\n"
     "# on_click_brightness = brightnessctl set 50%\n"
@@ -156,8 +157,18 @@ void stb_config_init_defaults(struct stb_config *cfg) {
 
 bool stb_config_load_file(struct stb_config *cfg, const char *path) {
     if (!cfg || !path) return false;
-    FILE *f = fopen(path, "r");
-    if (!f) return false;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (1024 * 1024)) {
+        close(fd);
+        return false;
+    }
+    FILE *f = fdopen(fd, "r");
+    if (!f) {
+        close(fd);
+        return false;
+    }
 
     struct stb_config next;
     stb_config_init_defaults(&next);

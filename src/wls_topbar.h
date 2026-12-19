@@ -1,7 +1,7 @@
 #ifndef WLS_TOPBAR_H
 #define WLS_TOPBAR_H
 
-#define WLS_TOPBAR_VERSION "0.9.2"
+#define WLS_TOPBAR_VERSION "0.9.3"
 
 #include <limits.h>
 #include <stdbool.h>

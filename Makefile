@@ -8,10 +8,12 @@ PROTO   := protocols
 SRC     := src
 
 PKG_DEPS := wayland-client freetype2
-CFLAGS   := -std=c11 -O2 -g -Wall -Wextra -Wpedantic -Wno-unused-parameter \
+CFLAGS   ?= -O2 -g -fstack-protector-strong -D_FORTIFY_SOURCE=2
+CFLAGS   += -std=c11 -Wall -Wextra -Wpedantic -Wno-unused-parameter \
             -D_POSIX_C_SOURCE=200809L -I$(SRC) -I$(BUILD) \
             $(shell pkg-config --cflags $(PKG_DEPS))
-LDFLAGS  := $(shell pkg-config --libs $(PKG_DEPS)) -lm
+LDFLAGS  ?= -Wl,-z,relro,-z,now
+LDFLAGS  += $(shell pkg-config --libs $(PKG_DEPS)) -lm
 
 PROTO_HDRS := \
 	$(BUILD)/xdg-shell-client-protocol.h \

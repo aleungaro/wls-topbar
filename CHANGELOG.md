@@ -2,6 +2,13 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.9.3 (2026-12-19)
+- **Phase 1 Security & Integration Quick Wins:**
+  - Hardened `Makefile` to preserve environment `CFLAGS`/`LDFLAGS` with `-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`, and `-Wl,-z,relro,-z,now`.
+  - Hardened `stb_config_load_file()` (`open(O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY)` + `fstat` `S_ISREG` + 1 MiB cap) and added `O_NOFOLLOW` to `stb_read_status_file()`.
+  - Added systemd unit sandboxing (`NoNewPrivileges`, `RestrictSUIDSGID`, `ProtectSystem=strict`, `LockPersonality`) in `extra/wls-topbar.service`.
+  - Updated commented `on_click_*` examples from `foot -e` to `wls-term -e` in `config.conf` and `src/config.c`.
+
 ## v0.9.2 (2026-12-19)
 - **Integration & Product Readiness Polish:**
   - Renamed internal header `src/scrolltb.h` to `src/wls_topbar.h` and added `WLS_TOPBAR_VERSION`.
