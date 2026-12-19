@@ -2,6 +2,9 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.10.1 (2026-12-19)
+- **Phase 3 Release Checksum Automation:** Updated `.github/workflows/release.yml` to compute the real tag-tarball SHA-256 checksum and attach an AUR-ready `PKGBUILD` to GitHub Releases.
+
 ## v0.10.0 (2026-12-19)
 - **Phase 2 Performance Optimizations:**
   - Used `stb_damage_union_x(old_clock, new_clock)` for clock-only ticks in `render_and_commit()` so proportional-font digit width shifts no longer fall back to full-bar Wayland damage.
