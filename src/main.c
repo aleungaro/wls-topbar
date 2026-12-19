@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "scrolltb.h"
+#include "wls_topbar.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"

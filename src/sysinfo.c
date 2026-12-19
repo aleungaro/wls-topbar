@@ -1,4 +1,4 @@
-#include "scrolltb.h"
+#include "wls_topbar.h"
 
 #include <dirent.h>
 #include <errno.h>

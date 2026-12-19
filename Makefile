@@ -48,7 +48,7 @@ $(BUILD)/%-client-protocol.h: $(PROTO)/%.xml | $(BUILD)
 $(BUILD)/%-protocol.c: $(PROTO)/%.xml | $(BUILD)
 	$(SCANNER) private-code $< $@
 
-$(BUILD)/%.o: $(SRC)/%.c $(SRC)/scrolltb.h $(PROTO_HDRS) | $(BUILD)
+$(BUILD)/%.o: $(SRC)/%.c $(SRC)/wls_topbar.h $(PROTO_HDRS) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/%-protocol.o: $(BUILD)/%-protocol.c | $(BUILD)
@@ -57,7 +57,7 @@ $(BUILD)/%-protocol.o: $(BUILD)/%-protocol.c | $(BUILD)
 $(BUILD)/wls-topbar: $(APP_OBJS) $(PROTO_OBJS)
 	$(CC) $^ $(LDFLAGS) -o $@
 
-$(BUILD)/test_wls_topbar: tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/scrolltb.h | $(BUILD)
+$(BUILD)/test_wls_topbar: tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wls_topbar.h | $(BUILD)
 	$(CC) $(CFLAGS) tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c -lm -o $@
 
 test: $(BUILD)/test_wls_topbar
@@ -65,13 +65,13 @@ test: $(BUILD)/test_wls_topbar
 
 SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
 
-$(BUILD)/test_soak: tests/test_soak.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/scrolltb.h | $(BUILD)
+$(BUILD)/test_soak: tests/test_soak.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wls_topbar.h | $(BUILD)
 	$(CC) $(CFLAGS) $(SAN_FLAGS) tests/test_soak.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(shell pkg-config --libs freetype2) -lm -o $@
 
 soak: $(BUILD)/test_soak
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ASAN_OPTIONS=detect_leaks=1 ./$(BUILD)/test_soak
 
-$(BUILD)/bench: tests/bench.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/scrolltb.h | $(BUILD)
+$(BUILD)/bench: tests/bench.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wls_topbar.h | $(BUILD)
 	$(CC) $(CFLAGS) tests/bench.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(shell pkg-config --libs freetype2) -lm -o $@
 
 bench: $(BUILD)/bench

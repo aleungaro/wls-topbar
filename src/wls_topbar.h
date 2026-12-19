@@ -1,5 +1,7 @@
-#ifndef SCROLLTB_H
-#define SCROLLTB_H
+#ifndef WLS_TOPBAR_H
+#define WLS_TOPBAR_H
+
+#define WLS_TOPBAR_VERSION "0.9.2"
 
 #include <limits.h>
 #include <stdbool.h>

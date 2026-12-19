@@ -1,4 +1,4 @@
-#include "scrolltb.h"
+#include "wls_topbar.h"
 
 #include <assert.h>
 #include <limits.h>
@@ -507,6 +507,6 @@ int main(void) {
     soak_renderer_draw();
     soak_ipc_parser();
     soak_sysinfo();
-    printf("All wls-topbar v0.9.0 ASan+UBSan soak tests passed!\n");
+    printf("All wls-topbar v%s ASan+UBSan soak tests passed!\n", WLS_TOPBAR_VERSION);
     return 0;
 }

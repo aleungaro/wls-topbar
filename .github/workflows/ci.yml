@@ -43,6 +43,13 @@ jobs:
           set -euo pipefail
           bash -n extra/PKGBUILD
           shellcheck -s bash -e SC2034,SC2154 extra/PKGBUILD
+          HDR_VER="$(awk -F'"' '/#define WLS_TOPBAR_VERSION/{print $2; exit}' src/wls_topbar.h)"
+          PKG_VER="$(awk -F'=' '/^pkgver=/{print $2; exit}' extra/PKGBUILD)"
+          SRC_VER="$(awk -F' = ' '/^[[:space:]]*pkgver = /{print $2; exit}' extra/.SRCINFO)"
+          if [[ "$HDR_VER" != "$PKG_VER" || "$HDR_VER" != "$SRC_VER" ]]; then
+            echo "Version mismatch: HDR='$HDR_VER' PKGBUILD='$PKG_VER' SRCINFO='$SRC_VER'" >&2
+            exit 1
+          fi
           GROFF_WARNINGS="$(groff -man -Tutf8 -ww -z extra/wls-topbar.1 2>&1)"
           if [[ -n "$GROFF_WARNINGS" ]]; then
             echo "Manpage groff warnings:" >&2

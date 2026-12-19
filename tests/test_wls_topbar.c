@@ -1,4 +1,4 @@
-#include "scrolltb.h"
+#include "wls_topbar.h"
 
 #include <assert.h>
 #include <limits.h>
@@ -506,6 +506,6 @@ int main(void) {
     test_sysinfo_safety_and_gating();
     test_clock_and_status_file();
     test_damage_union_x();
-    printf("All wls-topbar v0.9.0 tests passed!\n");
+    printf("All wls-topbar v%s tests passed!\n", WLS_TOPBAR_VERSION);
     return 0;
 }

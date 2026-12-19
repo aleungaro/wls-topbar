@@ -1,5 +1,5 @@
 #define _GNU_SOURCE
-#include "scrolltb.h"
+#include "wls_topbar.h"
 
 #include <ctype.h>
 #include <dirent.h>

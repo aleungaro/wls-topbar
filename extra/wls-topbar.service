@@ -1,5 +1,6 @@
 [Unit]
 Description=wls-topbar — Wayland Simple Topbar
+# Note: Do not enable if your compositor config already runs `exec = wls-topbar`.
 PartOf=graphical-session.target
 After=graphical-session.target
 

@@ -2,6 +2,13 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.9.2 (2026-12-19)
+- **Integration & Product Readiness Polish:**
+  - Renamed internal header `src/scrolltb.h` to `src/wls_topbar.h` and added `WLS_TOPBAR_VERSION`.
+  - Updated stale version banners in `config.conf`, `src/config.c`, and test runners.
+  - Documented avoiding duplicate launch in `extra/wls-topbar.service` when `wls-wm` runs `exec = wls-topbar`.
+  - Added CI version-parity check across `src/wls_topbar.h`, `extra/PKGBUILD`, and `extra/.SRCINFO`.
+
 ## v0.9.1 (2026-12-15)
 - **Final Audit Hardening & Benchmarks:** Removed `IN_MODIFY` from parent-directory `status_file` inotify mask (preventing idle wakeup storms in shared directories), required `S_ISREG` in `stb_read_status_file()`, pointed example `status_file` to user-private runtime dir, and added `tests/bench.c` (`make bench`) + `BENCHMARKS.md`.
 

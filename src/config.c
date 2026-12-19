@@ -1,4 +1,4 @@
-#include "scrolltb.h"
+#include "wls_topbar.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -9,7 +9,7 @@
 #include <unistd.h>
 
 static const char *DEFAULT_CONFIG_TEXT =
-    "# wls-topbar configuration (v0.8.0 — macOS-inspired top bar for wls-wm & Wayland)\n"
+    "# wls-topbar configuration — Wayland Simple Topbar\n"
     "# Lookup order:\n"
     "#   1. --config <path> (or -c <path>)\n"
     "#   2. $WLS_TOPBAR_CONFIG (fallback: $SCROLLTB_CONFIG)\n"
