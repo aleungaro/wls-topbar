@@ -750,8 +750,9 @@ static void render_and_commit(struct stb_bar *bar, const char *clock_str) {
             dmg_w = phys_w;
         }
     } else if (same_dims && bar->dirty_flags == STB_DIRTY_CLOCK &&
-               bar->clock_w > 0 && new_cw == bar->clock_w && new_cx == bar->clock_x) {
-        if (!stb_damage_union_x(new_cx, new_cw, 0, 0, 2, phys_w, &dmg_x, &dmg_w)) {
+               bar->clock_w > 0 && new_cw > 0) {
+        if (!stb_damage_union_x(bar->clock_x, bar->clock_w,
+                                new_cx, new_cw, 2, phys_w, &dmg_x, &dmg_w)) {
             dmg_x = 0;
             dmg_w = phys_w;
         }

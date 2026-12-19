@@ -2,6 +2,12 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.10.0 (2026-12-19)
+- **Phase 2 Performance Optimizations:**
+  - Used `stb_damage_union_x(old_clock, new_clock)` for clock-only ticks in `render_and_commit()` so proportional-font digit width shifts no longer fall back to full-bar Wayland damage.
+  - Reused glyph bitmap allocations (`bitmap_cap` + `realloc()`) in `get_glyph()` instead of `free()`/`malloc()` on every cache miss/eviction.
+  - Throttled `/sys/class/net` interface scans in `stb_sysinfo_update()` to 5 s intervals (`last_net_ms`).
+
 ## v0.9.3 (2026-12-19)
 - **Phase 1 Security & Integration Quick Wins:**
   - Hardened `Makefile` to preserve environment `CFLAGS`/`LDFLAGS` with `-fstack-protector-strong`, `-D_FORTIFY_SOURCE=2`, and `-Wl,-z,relro,-z,now`.

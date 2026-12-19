@@ -973,7 +973,10 @@ void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,
         read_mem(si);
     }
     if (show_net) {
-        read_net(si);
+        if (force || si->last_net_ms == 0 || now - si->last_net_ms >= 5000u) {
+            read_net(si);
+            si->last_net_ms = now > 0 ? now : 1u;
+        }
     }
     if (show_bat) {
         if (force || si->last_bat_ms == 0 || now - si->last_bat_ms >= 15000u) {

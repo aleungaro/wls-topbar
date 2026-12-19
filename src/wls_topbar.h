@@ -1,7 +1,7 @@
 #ifndef WLS_TOPBAR_H
 #define WLS_TOPBAR_H
 
-#define WLS_TOPBAR_VERSION "0.9.3"
+#define WLS_TOPBAR_VERSION "0.10.0"
 
 #include <limits.h>
 #include <stdbool.h>
@@ -169,6 +169,7 @@ struct stb_sysinfo {
     int bat_minutes;    /* Minutes to empty or full, -1 if unavailable */
     double bat_watts;   /* Current draw/charge rate in W, 0.0 if unavailable */
     uint64_t last_bat_ms;
+    uint64_t last_net_ms;
     bool power_scanned;
     char bat_name[128];
     char mains_name[128];

@@ -28,6 +28,7 @@ struct cached_glyph {
     int top;
     int advance_x;
     uint8_t *bitmap;
+    size_t bitmap_cap;
 };
 
 struct stb_renderer {
@@ -646,13 +647,16 @@ static const struct cached_glyph *get_glyph(struct stb_renderer *r, uint32_t cp,
         }
     }
 
-    free(g->bitmap);
-    g->bitmap = NULL;
     if (gw > 0 && gh > 0) {
-        g->bitmap = malloc((size_t)gw * (size_t)gh);
-        if (!g->bitmap) {
-            g->valid = false;
-            return NULL;
+        size_t need = (size_t)gw * (size_t)gh;
+        if (need > g->bitmap_cap) {
+            uint8_t *nb = realloc(g->bitmap, need);
+            if (!nb) {
+                g->valid = false;
+                return NULL;
+            }
+            g->bitmap = nb;
+            g->bitmap_cap = need;
         }
         size_t pitch = (size_t)abs(gs->bitmap.pitch);
         for (int row = 0; row < gh; row++) {
