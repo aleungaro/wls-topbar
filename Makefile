@@ -19,13 +19,15 @@ PROTO_HDRS := \
 	$(BUILD)/xdg-shell-client-protocol.h \
 	$(BUILD)/wlr-layer-shell-unstable-v1-client-protocol.h \
 	$(BUILD)/fractional-scale-v1-client-protocol.h \
-	$(BUILD)/viewporter-client-protocol.h
+	$(BUILD)/viewporter-client-protocol.h \
+	$(BUILD)/cursor-shape-v1-client-protocol.h
 
 PROTO_SRCS := \
 	$(BUILD)/xdg-shell-protocol.c \
 	$(BUILD)/wlr-layer-shell-unstable-v1-protocol.c \
 	$(BUILD)/fractional-scale-v1-protocol.c \
-	$(BUILD)/viewporter-protocol.c
+	$(BUILD)/viewporter-protocol.c \
+	$(BUILD)/cursor-shape-v1-protocol.c
 
 APP_SRCS := \
 	$(SRC)/main.c \

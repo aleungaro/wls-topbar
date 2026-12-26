@@ -1,7 +1,7 @@
 #ifndef WLS_TOPBAR_H
 #define WLS_TOPBAR_H
 
-#define WLS_TOPBAR_VERSION "0.10.2"
+#define WLS_TOPBAR_VERSION "0.11.0"
 
 #include <limits.h>
 #include <stdbool.h>
@@ -212,6 +212,7 @@ struct stb_sysinfo {
 };
 
 void stb_sysinfo_init(struct stb_sysinfo *si);
+uint64_t stb_monotonic_ms(void);
 void stb_sysinfo_init_cfg(struct stb_sysinfo *si, const struct stb_config *cfg);
 void stb_sysinfo_destroy(struct stb_sysinfo *si);
 void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,

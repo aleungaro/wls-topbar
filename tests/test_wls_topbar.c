@@ -6,6 +6,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static void test_config_parser(void) {
@@ -509,6 +511,59 @@ static void test_damage_union_x(void) {
     printf("[PASS] wls-topbar horizontal dirty-rect union & clamping helper\n");
 }
 
+static void test_ipc_socketpair_and_security(void) {
+    /* 1. Real AF_UNIX socketpair streaming + clean disconnect state clear */
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds) == 0);
+    struct stb_ipc ipc;
+    stb_ipc_init(&ipc);
+    ipc.fd = fds[0];
+    ipc.state.connected = true;
+
+    const char *msg =
+        "{\"type\":\"state\",\"urgent\":false,\"kb_layout\":\"us\",\"workspace_index\":0,\"workspace_count\":1,"
+        "\"focused\":{\"app_id\":\"wls-term\",\"title\":\"hello\",\"floating\":false,\"sticky\":false,\"maximized\":true,\"column\":0},"
+        "\"workspaces\":[{\"index\":0,\"active\":true,\"urgent\":false,\"columns\":1,\"focused_column\":0}]}\n";
+    ssize_t wn = write(fds[1], msg, strlen(msg));
+    assert(wn == (ssize_t)strlen(msg));
+    assert(stb_ipc_poll_read(&ipc));
+    assert(ipc.state.has_focused && ipc.state.focused_maximized);
+    assert(strcmp(ipc.state.focused_title, "hello") == 0);
+
+    /* Peer EOF clears state cleanly */
+    close(fds[1]);
+    assert(stb_ipc_poll_read(&ipc));
+    assert(ipc.fd == -1);
+    assert(!ipc.state.connected && !ipc.state.has_focused && ipc.state.focused_title[0] == '\0');
+
+    /* 2. FIFO config rejection (non-blocking, no hang) & symlink status_file rejection */
+    const char *fifo_p = "/tmp/wls_topbar_test_fifo.conf";
+    unlink(fifo_p);
+    assert(mkfifo(fifo_p, 0600) == 0);
+    struct stb_config cfg;
+    stb_config_init_defaults(&cfg);
+    assert(!stb_config_load_file(&cfg, fifo_p));
+    stb_config_free(&cfg);
+    unlink(fifo_p);
+
+    const char *target_p = "/tmp/wls_topbar_status_tgt.txt";
+    const char *link_p = "/tmp/wls_topbar_status_lnk.txt";
+    unlink(link_p);
+    unlink(target_p);
+    FILE *tf = fopen(target_p, "w");
+    assert(tf != NULL);
+    fprintf(tf, "secret\n");
+    fclose(tf);
+    assert(symlink(target_p, link_p) == 0);
+    char sbuf[65] = "init";
+    (void)stb_read_status_file(link_p, sbuf, sizeof(sbuf));
+    assert(sbuf[0] == '\0'); /* O_NOFOLLOW rejects symlink */
+    unlink(link_p);
+    unlink(target_p);
+
+    printf("[PASS] wls-topbar socketpair IPC & FIFO/symlink security tests\n");
+}
+
 int main(void) {
     test_config_parser();
     test_ipc_json_parser();
@@ -516,6 +571,7 @@ int main(void) {
     test_sysinfo_safety_and_gating();
     test_clock_and_status_file();
     test_damage_union_x();
+    test_ipc_socketpair_and_security();
     printf("All wls-topbar v%s tests passed!\n", WLS_TOPBAR_VERSION);
     return 0;
 }

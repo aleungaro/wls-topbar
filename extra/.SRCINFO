@@ -1,6 +1,6 @@
 pkgbase = wls-topbar
 	pkgdesc = Wayland Simple Topbar — minimal macOS-inspired Wayland top bar for wls-wm and wlr-layer-shell
-	pkgver = 0.10.2
+	pkgver = 0.11.0
 	pkgrel = 1
 	url = https://github.com/aleungaro/wls-topbar
 	arch = x86_64
@@ -15,7 +15,7 @@ pkgbase = wls-topbar
 	optdepends = wireplumber: volume status and scroll/mute control via wpctl
 	optdepends = brightnessctl: backlight scroll adjustment
 	optdepends = ttf-dejavu: fallback system sans-serif font
-	source = wls-topbar-0.10.2.tar.gz::https://github.com/aleungaro/wls-topbar/archive/refs/tags/v0.10.2.tar.gz
+	source = wls-topbar-0.11.0.tar.gz::https://github.com/aleungaro/wls-topbar/archive/refs/tags/v0.11.0.tar.gz
 	sha256sums = SKIP
 
 pkgname = wls-topbar

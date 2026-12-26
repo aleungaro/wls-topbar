@@ -2,6 +2,13 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.11.0 (2026-12-26)
+- **Tier 2 Wayland UX, Clock Alignment & Test Expansion:**
+  - Added `wp_cursor_shape_v1` client support (0 extra runtime libraries) so hovering clickable pills shows a pointer hand cursor and empty bar areas restore the default arrow cursor.
+  - Aligned `timerfd` initial expiration to minute boundaries when `clock_seconds = false`, recomputed `hover_idx` after hitbox-shifting redraws, and added sliding 8-pill workspace windowing around the active workspace when `ws_len > 8`.
+  - Deduplicated `stb_monotonic_ms()` across `src/sysinfo.c` and `src/main.c`.
+  - Added `socketpair` IPC streaming/disconnect tests and FIFO/symlink security tests in `tests/test_wls_topbar.c`.
+
 ## v0.10.2 (2026-12-26)
 - **Tier 1 Security, Reliability & Integration Hardening:**
   - Replaced flat `strstr` JSON key lookup with a string- and nesting-aware scanner in `src/ipc_client.c`, preventing window titles containing JSON substrings from spoofing bar state.

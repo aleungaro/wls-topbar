@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "wls_topbar.h"
+#include "cursor-shape-v1-client-protocol.h"
 #include "fractional-scale-v1-client-protocol.h"
 #include "viewporter-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
@@ -24,6 +25,11 @@
 #include <wayland-client.h>
 
 extern char **environ;
+
+/* Minimal stub for cursor-shape-v1's unused get_tablet_tool_v2 request */
+const struct wl_interface zwp_tablet_tool_v2_interface = {
+    "zwp_tablet_tool_v2", 1, 0, NULL, 0, NULL
+};
 
 #define STB_SHM_BUFS      3
 #define STB_MAX_HOOK_PIDS 32
@@ -143,6 +149,8 @@ struct stb_app {
     struct wl_seat *seat;
     uint32_t seat_ver;
     struct wl_pointer *pointer;
+    struct wp_cursor_shape_manager_v1 *cursor_shape_mgr;
+    struct wp_cursor_shape_device_v1 *cursor_shape_dev;
     struct zwlr_layer_shell_v1 *layer_shell;
     struct wp_fractional_scale_manager_v1 *fscale_mgr;
     struct wp_viewporter *viewporter;
@@ -153,6 +161,7 @@ struct stb_app {
 
     /* Pointer, scroll accumulation & shared UI toggles */
     struct stb_bar *ptr_bar;
+    uint32_t ptr_enter_serial;
     double ptr_x;
     double ptr_y;
     bool show_seconds;
@@ -178,23 +187,26 @@ static void on_sig(int sig) {
 }
 
 static uint64_t monotonic_ms(void) {
-    struct timespec ts;
-#ifdef CLOCK_BOOTTIME
-    if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) {
-        return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);
-    }
-#endif
-    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
-    return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);
+    return stb_monotonic_ms();
 }
 
 static void update_timerfd(int tfd, bool show_seconds, int cpu_interval) {
     if (tfd < 0) return;
     int idle_sec = cpu_interval >= 1 ? cpu_interval : 5;
-    time_t sec = show_seconds ? 1 : (time_t)idle_sec;
+    time_t interval_sec = show_seconds ? 1 : (time_t)idle_sec;
+    time_t first_sec = interval_sec;
+    if (!show_seconds && interval_sec > 1) {
+        struct timespec now;
+        if (clock_gettime(CLOCK_REALTIME, &now) == 0) {
+            time_t rem = 60 - (now.tv_sec % 60);
+            if (rem >= 1 && rem < first_sec) {
+                first_sec = rem;
+            }
+        }
+    }
     struct itimerspec its = {
-        .it_value = { .tv_sec = sec, .tv_nsec = 0 },
-        .it_interval = { .tv_sec = sec, .tv_nsec = 0 },
+        .it_value = { .tv_sec = first_sec, .tv_nsec = 0 },
+        .it_interval = { .tv_sec = interval_sec, .tv_nsec = 0 },
     };
     (void)timerfd_settime(tfd, 0, &its, NULL);
 }
@@ -209,6 +221,9 @@ static void arm_realtime_cancel_timer(int rt_tfd) {
     };
     (void)timerfd_settime(rt_tfd, TFD_TIMER_ABSTIME | TFD_TIMER_CANCEL_ON_SET, &its, NULL);
 }
+
+static int hit_at(const struct stb_bar *bar, double x);
+static void sync_cursor_shape(struct stb_app *app, int hover_idx);
 
 static void mark_bar_full_redraw(struct stb_bar *bar) {
     if (!bar) return;
@@ -784,6 +799,16 @@ static void render_and_commit(struct stb_bar *bar, const char *clock_str) {
     bar->clock_w = new_cw;
     bar->needs_redraw = false;
     bar->dirty_flags = STB_DIRTY_NONE;
+
+    if (app->ptr_bar == bar) {
+        int recomputed = hit_at(bar, app->ptr_x);
+        if (recomputed != bar->hover_idx) {
+            bar->hover_idx = recomputed;
+            bar->needs_redraw = true;
+            bar->dirty_flags |= STB_DIRTY_HOVER;
+            sync_cursor_shape(app, recomputed);
+        }
+    }
 }
 
 /* ---------- Pointer Hit-Testing & Micro-Interactions ---------- */
@@ -799,6 +824,14 @@ static int hit_at(const struct stb_bar *bar, double x) {
     return -1;
 }
 
+static void sync_cursor_shape(struct stb_app *app, int hover_idx) {
+    if (!app || !app->cursor_shape_dev || !app->ptr_bar) return;
+    uint32_t shape = (hover_idx >= 0)
+        ? WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_POINTER
+        : WP_CURSOR_SHAPE_DEVICE_V1_SHAPE_DEFAULT;
+    wp_cursor_shape_device_v1_set_shape(app->cursor_shape_dev, app->ptr_enter_serial, shape);
+}
+
 static void update_hover(struct stb_bar *bar, bool inside, double x) {
     if (!bar) return;
     int next = inside ? hit_at(bar, x) : -1;
@@ -806,6 +839,9 @@ static void update_hover(struct stb_bar *bar, bool inside, double x) {
         bar->hover_idx = next;
         bar->needs_redraw = true;
         bar->dirty_flags |= STB_DIRTY_HOVER;
+        if (inside && bar->app) {
+            sync_cursor_shape(bar->app, next);
+        }
         if (next >= 0 && next < bar->hit_count &&
             bar->hits[next].kind == STB_HIT_VOLUME &&
             bar->app && bar->app->config.show_volume) {
@@ -821,16 +857,18 @@ static void update_hover(struct stb_bar *bar, bool inside, double x) {
 static void on_ptr_enter(void *data, struct wl_pointer *ptr, uint32_t serial,
                          struct wl_surface *surf, wl_fixed_t sx, wl_fixed_t sy) {
     struct stb_app *app = data;
-    (void)ptr; (void)serial;
+    (void)ptr;
     struct stb_bar *bar = find_bar_by_surface(app, surf);
     if (app->ptr_bar && app->ptr_bar != bar) {
         update_hover(app->ptr_bar, false, 0.0);
     }
     app->ptr_bar = bar;
+    app->ptr_enter_serial = serial;
     if (!bar) return;
     app->ptr_x = wl_fixed_to_double(sx);
     app->ptr_y = wl_fixed_to_double(sy);
     update_hover(bar, true, app->ptr_x);
+    sync_cursor_shape(app, bar->hover_idx);
 }
 
 static void on_ptr_leave(void *data, struct wl_pointer *ptr, uint32_t serial,
@@ -1075,10 +1113,18 @@ static void on_seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !app->pointer) {
         app->pointer = wl_seat_get_pointer(seat);
         wl_pointer_add_listener(app->pointer, &ptr_listener, app);
+        if (app->cursor_shape_mgr && !app->cursor_shape_dev) {
+            app->cursor_shape_dev = wp_cursor_shape_manager_v1_get_pointer(
+                app->cursor_shape_mgr, app->pointer);
+        }
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && app->pointer) {
         if (app->ptr_bar) {
             update_hover(app->ptr_bar, false, 0.0);
             app->ptr_bar = NULL;
+        }
+        if (app->cursor_shape_dev) {
+            wp_cursor_shape_device_v1_destroy(app->cursor_shape_dev);
+            app->cursor_shape_dev = NULL;
         }
         app->axis_accum = 0.0;
         app->axis_discrete_pending = 0;
@@ -1370,6 +1416,12 @@ static void on_global(void *data, struct wl_registry *reg,
         app->fscale_mgr = wl_registry_bind(reg, name, &wp_fractional_scale_manager_v1_interface, 1);
     } else if (strcmp(iface, wp_viewporter_interface.name) == 0) {
         app->viewporter = wl_registry_bind(reg, name, &wp_viewporter_interface, 1);
+    } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
+        app->cursor_shape_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
+        if (app->pointer && !app->cursor_shape_dev) {
+            app->cursor_shape_dev = wp_cursor_shape_manager_v1_get_pointer(
+                app->cursor_shape_mgr, app->pointer);
+        }
     }
 }
 
@@ -1855,6 +1907,8 @@ cleanup:
             app.outputs[i].wl_out = NULL;
         }
     }
+    if (app.cursor_shape_dev) wp_cursor_shape_device_v1_destroy(app.cursor_shape_dev);
+    if (app.cursor_shape_mgr) wp_cursor_shape_manager_v1_destroy(app.cursor_shape_mgr);
     if (app.pointer) {
         if (app.seat_ver >= 3u) wl_pointer_release(app.pointer);
         else wl_pointer_destroy(app.pointer);

@@ -19,7 +19,7 @@ extern char **environ;
 
 #define STB_WPCTL_TIMEOUT_MS 2000u
 
-static uint64_t monotonic_ms(void) {
+uint64_t stb_monotonic_ms(void) {
     struct timespec ts;
 #ifdef CLOCK_BOOTTIME
     if (clock_gettime(CLOCK_BOOTTIME, &ts) == 0) {
@@ -28,6 +28,10 @@ static uint64_t monotonic_ms(void) {
 #endif
     if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return 0;
     return (uint64_t)ts.tv_sec * 1000u + (uint64_t)(ts.tv_nsec / 1000000L);
+}
+
+static uint64_t monotonic_ms(void) {
+    return stb_monotonic_ms();
 }
 
 int stb_cpu_tier(int pct) {

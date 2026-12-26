@@ -1010,13 +1010,24 @@ void stb_renderer_draw(struct stb_renderer *r,
         }
     }
 
-    /* 3c. Compact clickable Workspace + Strip Column Pills (when connected to wls-wm) */
+    /* 3c. Compact clickable Workspace + Strip Column Pills (sliding 8-pill window around active) */
     if (wm && wm->connected && cfg->show_workspaces && wm->ws_len > 0) {
-        int ws_limit = wm->ws_len > 8 ? 8 : wm->ws_len;
-        for (int i = 0; i < ws_limit; i++) {
+        int ws_start = 0;
+        int ws_end = wm->ws_len;
+        if (wm->ws_len > 8) {
+            int active_pos = 0;
+            for (int i = 0; i < wm->ws_len; i++) {
+                if (wm->workspaces[i].active) { active_pos = i; break; }
+            }
+            ws_start = active_pos - 3;
+            if (ws_start < 0) ws_start = 0;
+            if (ws_start + 8 > wm->ws_len) ws_start = wm->ws_len - 8;
+            ws_end = ws_start + 8;
+        }
+        for (int i = ws_start; i < ws_end; i++) {
             const struct stb_workspace_info *wsi = &wm->workspaces[i];
             /* Skip trailing empty inactive workspace if there's only 1 occupied */
-            if (!wsi->active && wsi->columns == 0 && i == ws_limit - 1 && ws_limit > 1) {
+            if (!wsi->active && wsi->columns == 0 && i == wm->ws_len - 1 && wm->ws_len > 1) {
                 continue;
             }
             char num[12];

@@ -1,6 +1,6 @@
-# wls-topbar v0.10.2 Performance Benchmarks
+# wls-topbar v0.11.0 Performance Benchmarks
 
-Comprehensive, reproducible performance measurements for **`wls-topbar` (Wayland Simple Topbar) `v0.10.2`**, built as a standalone `-O2` C11 benchmark binary (`build/bench`) linking the exact production `config.c`, `render.c`, `ipc_client.c`, and `sysinfo.c` translation units with zero external benchmark framework overhead.
+Comprehensive, reproducible performance measurements for **`wls-topbar` (Wayland Simple Topbar) `v0.11.0`**, built as a standalone `-O2` C11 benchmark binary (`build/bench`) linking the exact production `config.c`, `render.c`, `ipc_client.c`, and `sysinfo.c` translation units with zero external benchmark framework overhead.
 
 ---
 
@@ -8,7 +8,7 @@ Comprehensive, reproducible performance measurements for **`wls-topbar` (Wayland
 
 | Property | Value |
 | :--- | :--- |
-| **Version** | `wls-topbar v0.10.2` |
+| **Version** | `wls-topbar v0.11.0` |
 | **CPU** | Intel(R) Core(TM) i7-9750H @ 2.60 GHz (6 cores / 12 threads, 0.80–4.50 GHz) |
 | **Architecture** | `x86_64` |
 | **Kernel** | `Linux 7.3.4-arch1-Watanare-DHH-Is-A-Fascist-T2-2-t2` |
