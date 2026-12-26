@@ -1,7 +1,7 @@
 #ifndef WLS_TOPBAR_H
 #define WLS_TOPBAR_H
 
-#define WLS_TOPBAR_VERSION "0.11.0"
+#define WLS_TOPBAR_VERSION "0.12.0"
 
 #include <limits.h>
 #include <stdbool.h>
@@ -48,6 +48,7 @@ struct stb_config {
     bool show_battery;
     bool battery_detailed;  /* Show ETA + Watts alongside % (default true) */
     bool show_kb_layout;    /* Show wls-wm kb_layout pill (default false) */
+    bool use_ipc;           /* Connect to wls-wm NDJSON IPC socket (default true; false = standalone) */
 
     char *output;           /* Optional target wl_output name (NULL = default) */
     char *status_file;      /* Optional status file watched via inotify (NULL = hidden) */
@@ -159,6 +160,7 @@ struct stb_sysinfo {
     bool net_wifi;
     bool vpn_up;
     char net_iface[32];
+    int netlink_fd;
 
     /* Battery & AC power */
     bool has_battery;
@@ -237,6 +239,20 @@ bool stb_sysinfo_refresh_brightness(struct stb_sysinfo *si);
 int stb_sysinfo_bri_fd(const struct stb_sysinfo *si);
 bool stb_sysinfo_poll_brightness(struct stb_sysinfo *si);
 void stb_sysinfo_adjust_brightness(struct stb_sysinfo *si, int delta_pct);
+int stb_sysinfo_netlink_fd(const struct stb_sysinfo *si);
+bool stb_sysinfo_poll_netlink(struct stb_sysinfo *si);
+
+/* ---------- Standalone Wayland WM Protocols (ext-workspace-v1 + wlr-foreign-toplevel) ---------- */
+
+struct stb_wl_wm;
+struct wl_registry;
+
+struct stb_wl_wm *stb_wl_wm_create(void (*on_change)(void *), void *userdata);
+void stb_wl_wm_destroy(struct stb_wl_wm *wm);
+bool stb_wl_wm_try_bind(struct stb_wl_wm *wm, struct wl_registry *reg,
+                        uint32_t name, const char *iface, uint32_t ver);
+const struct stb_wm_state *stb_wl_wm_state(const struct stb_wl_wm *wm);
+bool stb_wl_wm_activate_workspace(struct stb_wl_wm *wm, int index);
 
 /* ---------- Interactive Bar Hitboxes ---------- */
 
@@ -310,9 +326,29 @@ static inline bool stb_damage_union_x(int ax, int aw, int bx, int bw,
 
 struct stb_renderer;
 
+enum stb_render_zone {
+    STB_ZONE_LEFT   = 1u << 0,
+    STB_ZONE_CENTER = 1u << 1,
+    STB_ZONE_RIGHT  = 1u << 2,
+    STB_ZONE_ALL    = STB_ZONE_LEFT | STB_ZONE_CENTER | STB_ZONE_RIGHT,
+};
+
 struct stb_renderer *stb_renderer_create(const struct stb_config *cfg);
 void stb_renderer_destroy(struct stb_renderer *r);
 void stb_format_clock(const struct stb_config *cfg, bool show_seconds, char *buf, size_t cap);
+void stb_renderer_draw_zones(struct stb_renderer *r,
+                             uint32_t *pixels, int phys_w, int phys_h, double scale,
+                             const struct stb_config *cfg,
+                             const struct stb_wm_state *wm,
+                             const struct stb_sysinfo *sys,
+                             const char *clock_str,
+                             bool show_cpu_pct,
+                             bool bat_detailed,
+                             int hover_idx,
+                             unsigned int zones,
+                             int clear_x0, int clear_x1,
+                             int *out_right_x0,
+                             struct stb_hitbox *out_hits, int *out_hit_count);
 void stb_renderer_draw(struct stb_renderer *r,
                        uint32_t *pixels, int phys_w, int phys_h, double scale,
                        const struct stb_config *cfg,

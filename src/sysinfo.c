@@ -4,12 +4,15 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <linux/netlink.h>
+#include <linux/rtnetlink.h>
 #include <math.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -812,13 +815,71 @@ static void drain_vol_pipe(struct stb_sysinfo *si) {
     }
 }
 
+static int open_netlink_route_fd(void) {
+    int fd = socket(AF_NETLINK, SOCK_RAW | SOCK_NONBLOCK | SOCK_CLOEXEC, NETLINK_ROUTE);
+    if (fd < 0) return -1;
+    struct sockaddr_nl sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.nl_family = AF_NETLINK;
+    sa.nl_groups = RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR;
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) < 0) {
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
+int stb_sysinfo_netlink_fd(const struct stb_sysinfo *si) {
+    return si ? si->netlink_fd : -1;
+}
+
+bool stb_sysinfo_poll_netlink(struct stb_sysinfo *si) {
+    if (!si || si->netlink_fd < 0) return false;
+    bool got_msg = false;
+    char buf[4096];
+    for (;;) {
+        ssize_t n = recv(si->netlink_fd, buf, sizeof(buf), MSG_DONTWAIT);
+        if (n > 0) {
+            got_msg = true;
+            continue;
+        }
+        if (n < 0 && errno == EINTR) continue;
+        if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
+        if (n < 0 && errno == ENOBUFS) {
+            got_msg = true;
+            continue;
+        }
+        close(si->netlink_fd);
+        si->netlink_fd = -1;
+        break;
+    }
+    if (!got_msg) return false;
+
+    bool prev_up = si->net_up;
+    bool prev_wifi = si->net_wifi;
+    bool prev_vpn = si->vpn_up;
+    char prev_iface[32];
+    memcpy(prev_iface, si->net_iface, sizeof(prev_iface));
+
+    read_net(si);
+    si->last_net_ms = monotonic_ms();
+    if (si->last_net_ms == 0) si->last_net_ms = 1u;
+
+    return prev_up != si->net_up || prev_wifi != si->net_wifi ||
+           prev_vpn != si->vpn_up || strcmp(prev_iface, si->net_iface) != 0;
+}
+
 void stb_sysinfo_init_cfg(struct stb_sysinfo *si, const struct stb_config *cfg) {
     memset(si, 0, sizeof(*si));
     si->vol_fd = -1;
     si->vol_pid = -1;
     si->bri_fd = -1;
     si->bri_pid = -1;
+    si->netlink_fd = -1;
     si->bat_minutes = -1;
+    if (!cfg || cfg->show_net) {
+        si->netlink_fd = open_netlink_route_fd();
+    }
     stb_sysinfo_update(si, cfg, true, false);
 }
 
@@ -846,6 +907,10 @@ void stb_sysinfo_destroy(struct stb_sysinfo *si) {
         (void)kill(si->bri_pid, SIGKILL);
         (void)waitpid(si->bri_pid, NULL, WNOHANG);
         si->bri_pid = -1;
+    }
+    if (si->netlink_fd >= 0) {
+        close(si->netlink_fd);
+        si->netlink_fd = -1;
     }
 }
 
@@ -982,7 +1047,10 @@ void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,
         read_mem(si);
     }
     if (show_net) {
-        if (force || si->last_net_ms == 0 || now - si->last_net_ms >= 4800u) {
+        /* When AF_NETLINK (NETLINK_ROUTE) is active, link/IP changes arrive event-driven;
+         * only fall back to the 5s /sys/class/net poll when netlink is unavailable. */
+        if (force || si->last_net_ms == 0 ||
+            (si->netlink_fd < 0 && now - si->last_net_ms >= 4800u)) {
             read_net(si);
             si->last_net_ms = now > 0 ? now : 1u;
         }

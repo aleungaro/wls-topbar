@@ -278,15 +278,32 @@ static void soak_renderer_draw(void) {
         int hover_idx = (i % 14) - 1;
         char clock_str[64];
         stb_format_clock(&cfg, (i % 2) == 0, clock_str, sizeof(clock_str));
-        stb_renderer_draw(r, pixels, phys_w, phys_h, scale,
-                          &cfg, &wm, &sys,
-                          clock_str,
-                          (i % 3) == 0,
-                          (i % 2) == 1,
-                          hover_idx,
-                          hits, &hit_count);
+        int rx0 = phys_w;
+        stb_renderer_draw_zones(r, pixels, phys_w, phys_h, scale,
+                                &cfg, &wm, &sys,
+                                clock_str,
+                                (i % 3) == 0,
+                                (i % 2) == 1,
+                                hover_idx,
+                                STB_ZONE_ALL, 0, phys_w, &rx0,
+                                hits, &hit_count);
 
         assert(hit_count >= 0 && hit_count <= STB_MAX_HITBOXES);
+        /* Exercise dirty-strip partial redraws (clock-only & right-only) every 4th frame */
+        if ((i % 4) == 0 && hit_count > 0) {
+            int dummy_rx = phys_w;
+            stb_renderer_draw_zones(r, pixels, phys_w, phys_h, scale,
+                                    &cfg, &wm, &sys, "12:34:56",
+                                    (i % 3) == 0, (i % 2) == 1, hover_idx,
+                                    STB_ZONE_CENTER, hits[0].px0, hits[0].px1, &dummy_rx,
+                                    hits, &hit_count);
+            stb_renderer_draw_zones(r, pixels, phys_w, phys_h, scale,
+                                    &cfg, &wm, &sys, "12:34:56",
+                                    (i % 3) == 0, (i % 2) == 1, hover_idx,
+                                    STB_ZONE_RIGHT, rx0 > 0 ? rx0 : phys_w / 2, phys_w, &dummy_rx,
+                                    hits, &hit_count);
+            assert(hit_count >= 0 && hit_count <= STB_MAX_HITBOXES);
+        }
         for (int h = 0; h < hit_count; h++) {
             assert(hits[h].x0 <= hits[h].x1);
             assert(hits[h].px0 <= hits[h].px1);

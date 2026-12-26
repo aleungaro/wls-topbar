@@ -47,6 +47,8 @@ struct shm_slot {
     int height;
     bool busy;
     bool destroy_on_release;
+    bool has_valid_frame;
+    unsigned int missed_dirty;
 };
 
 enum stb_dirty_flags {
@@ -54,6 +56,7 @@ enum stb_dirty_flags {
     STB_DIRTY_HOVER = 1u << 0,
     STB_DIRTY_CLOCK = 1u << 1,
     STB_DIRTY_FULL  = 1u << 2,
+    STB_DIRTY_RIGHT = 1u << 3,
 };
 
 struct stb_bar {
@@ -79,6 +82,7 @@ struct stb_bar {
     int prev_hover_w;
     int clock_x;
     int clock_w;
+    int right_x;
     struct shm_slot slots[STB_SHM_BUFS];
 
     int hover_idx;
@@ -127,11 +131,13 @@ struct stb_app {
     bool ready_for_bars;
     struct stb_config config;
     struct stb_ipc ipc;
+    struct stb_wl_wm *wl_wm;
     struct stb_sysinfo sys;
     struct stb_renderer *renderer;
     const char *cfg_override;
     const char *sock_override;
     const char *output_override;
+    bool standalone_override;
     int tfd;
     int rt_tfd;
     int sfd;
@@ -245,6 +251,33 @@ static void mark_all_bars_clock_redraw(struct stb_app *app) {
             app->outputs[i].bar->needs_redraw = true;
             app->outputs[i].bar->dirty_flags |= STB_DIRTY_CLOCK;
         }
+    }
+}
+
+static void mark_all_bars_right_redraw(struct stb_app *app) {
+    for (int i = 0; i < app->output_count; i++) {
+        if (app->outputs[i].bar) {
+            app->outputs[i].bar->needs_redraw = true;
+            app->outputs[i].bar->dirty_flags |= STB_DIRTY_RIGHT;
+        }
+    }
+}
+
+static const struct stb_wm_state *effective_wm_state(const struct stb_app *app) {
+    if (app->ipc.state.connected) {
+        return &app->ipc.state;
+    }
+    const struct stb_wm_state *wl = stb_wl_wm_state(app->wl_wm);
+    if (wl && wl->connected) {
+        return wl;
+    }
+    return &app->ipc.state;
+}
+
+static void on_wl_wm_change(void *userdata) {
+    struct stb_app *app = userdata;
+    if (app && !app->ipc.state.connected) {
+        mark_all_bars_redraw(app);
     }
 }
 
@@ -679,6 +712,8 @@ static struct shm_slot *acquire_shm_slot(struct stb_bar *bar, int w, int h) {
     chosen->height = h;
     chosen->busy = false;
     chosen->destroy_on_release = false;
+    chosen->has_valid_frame = false;
+    chosen->missed_dirty = STB_DIRTY_FULL;
     return chosen;
 }
 
@@ -728,10 +763,39 @@ static void render_and_commit(struct stb_bar *bar, const char *clock_str) {
     struct shm_slot *slot = acquire_shm_slot(bar, phys_w, phys_h);
     if (!slot) return;
 
-    stb_renderer_draw(app->renderer, slot->data, phys_w, phys_h, draw_scale,
-                      &app->config, &app->ipc.state, &app->sys,
-                      clock_str, app->show_cpu_pct, app->bat_detailed,
-                      bar->hover_idx, bar->hits, &bar->hit_count);
+    const struct stb_wm_state *wm = effective_wm_state(app);
+    bool same_dims = bar->has_committed_frame &&
+                     phys_w == bar->last_phys_w &&
+                     phys_h == bar->last_phys_h;
+    unsigned int slot_dirty = slot->has_valid_frame
+        ? (bar->dirty_flags | slot->missed_dirty)
+        : STB_DIRTY_FULL;
+    unsigned int draw_zones = STB_ZONE_ALL;
+    int clear_x0 = 0;
+    int clear_x1 = phys_w;
+    if (same_dims && slot->has_valid_frame) {
+        if (slot_dirty == STB_DIRTY_CLOCK && bar->clock_w > 0) {
+            draw_zones = STB_ZONE_CENTER;
+            clear_x0 = bar->clock_x - 16;
+            clear_x1 = bar->clock_x + bar->clock_w + 16;
+            if (clear_x0 < 0) clear_x0 = 0;
+            if (clear_x1 > phys_w) clear_x1 = phys_w;
+        } else if (slot_dirty == STB_DIRTY_RIGHT && bar->right_x > 0 &&
+                   bar->right_x > bar->clock_x + bar->clock_w) {
+            draw_zones = STB_ZONE_RIGHT;
+            clear_x0 = bar->clock_x + bar->clock_w + 4;
+            if (clear_x0 > bar->right_x) clear_x0 = bar->right_x;
+            if (clear_x0 < 0) clear_x0 = 0;
+            clear_x1 = phys_w;
+        }
+    }
+
+    int new_right_x = phys_w;
+    stb_renderer_draw_zones(app->renderer, slot->data, phys_w, phys_h, draw_scale,
+                            &app->config, wm, &app->sys,
+                            clock_str, app->show_cpu_pct, app->bat_detailed,
+                            bar->hover_idx, draw_zones, clear_x0, clear_x1,
+                            &new_right_x, bar->hits, &bar->hit_count);
 
     /* Extract new hover & clock physical-pixel spans from rendered hitboxes */
     int new_hx = 0, new_hw = 0;
@@ -755,9 +819,6 @@ static void render_and_commit(struct stb_bar *bar, const char *clock_str) {
      * on first frame, resize, or layout change. */
     int dmg_x = 0;
     int dmg_w = phys_w;
-    bool same_dims = bar->has_committed_frame &&
-                     phys_w == bar->last_phys_w &&
-                     phys_h == bar->last_phys_h;
     if (same_dims && bar->dirty_flags == STB_DIRTY_HOVER) {
         if (!stb_damage_union_x(bar->prev_hover_x, bar->prev_hover_w,
                                 new_hx, new_hw, 2, phys_w, &dmg_x, &dmg_w)) {
@@ -768,6 +829,13 @@ static void render_and_commit(struct stb_bar *bar, const char *clock_str) {
                bar->clock_w > 0 && new_cw > 0) {
         if (!stb_damage_union_x(bar->clock_x, bar->clock_w,
                                 new_cx, new_cw, 2, phys_w, &dmg_x, &dmg_w)) {
+            dmg_x = 0;
+            dmg_w = phys_w;
+        }
+    } else if (same_dims && bar->dirty_flags == STB_DIRTY_RIGHT && bar->right_x > 0) {
+        int rx0 = bar->right_x < new_right_x ? bar->right_x : new_right_x;
+        if (!stb_damage_union_x(rx0, phys_w - rx0, new_right_x, phys_w - new_right_x,
+                                4, phys_w, &dmg_x, &dmg_w)) {
             dmg_x = 0;
             dmg_w = phys_w;
         }
@@ -785,6 +853,13 @@ static void render_and_commit(struct stb_bar *bar, const char *clock_str) {
     }
 
     slot->busy = true;
+    slot->has_valid_frame = true;
+    slot->missed_dirty = STB_DIRTY_NONE;
+    for (int i = 0; i < STB_SHM_BUFS; i++) {
+        if (&bar->slots[i] != slot && bar->slots[i].has_valid_frame) {
+            bar->slots[i].missed_dirty |= bar->dirty_flags;
+        }
+    }
     wl_surface_attach(bar->surface, slot->buffer, 0, 0);
     wl_surface_damage_buffer(bar->surface, dmg_x, 0, dmg_w, phys_h);
     wl_surface_commit(bar->surface);
@@ -797,6 +872,9 @@ static void render_and_commit(struct stb_bar *bar, const char *clock_str) {
     bar->prev_hover_w = new_hw;
     bar->clock_x = new_cx;
     bar->clock_w = new_cw;
+    if (draw_zones & STB_ZONE_RIGHT) {
+        bar->right_x = new_right_x;
+    }
     bar->needs_redraw = false;
     bar->dirty_flags = STB_DIRTY_NONE;
 
@@ -928,9 +1006,13 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
         break;
     case STB_HIT_WORKSPACE:
         if (button == 0x110u /* BTN_LEFT */) {
-            char cmd[48];
-            snprintf(cmd, sizeof(cmd), "focus-workspace %d", h->index);
-            stb_ipc_send_action(&app->ipc, cmd);
+            if (app->ipc.state.connected) {
+                char cmd[48];
+                snprintf(cmd, sizeof(cmd), "focus-workspace %d", h->index);
+                stb_ipc_send_action(&app->ipc, cmd);
+            } else if (stb_wl_wm_activate_workspace(app->wl_wm, h->index)) {
+                wl_display_flush(app->display);
+            }
         }
         break;
     case STB_HIT_CLOCK:
@@ -1422,6 +1504,8 @@ static void on_global(void *data, struct wl_registry *reg,
             app->cursor_shape_dev = wp_cursor_shape_manager_v1_get_pointer(
                 app->cursor_shape_mgr, app->pointer);
         }
+    } else if (app->wl_wm) {
+        (void)stb_wl_wm_try_bind(app->wl_wm, reg, name, iface, ver);
     }
 }
 
@@ -1455,6 +1539,7 @@ int main(int argc, char **argv) {
     const char *cfg_path = NULL;
     const char *sock_path = NULL;
     const char *out_override = NULL;
+    bool standalone_cli = false;
 
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) {
@@ -1475,11 +1560,13 @@ int main(int argc, char **argv) {
                 return 1;
             }
             out_override = argv[++i];
+        } else if (strcmp(argv[i], "--standalone") == 0) {
+            standalone_cli = true;
         } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--version") == 0) {
             printf("wls-topbar %s\n", WLS_TOPBAR_VERSION);
             return 0;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            fprintf(stderr, "Usage: wls-topbar [-c <config.conf>] [-s <wls-wm.sock>] [-o <output>] [-v|--version]\n");
+            fprintf(stderr, "Usage: wls-topbar [-c <config.conf>] [-s <wls-wm.sock>] [-o <output>] [--standalone] [-v|--version]\n");
             return 0;
         } else {
             fprintf(stderr, "wls-topbar: unknown option '%s'\n", argv[i]);
@@ -1504,6 +1591,7 @@ int main(int argc, char **argv) {
     app.cfg_override = cfg_path;
     app.sock_override = sock_path;
     app.output_override = out_override;
+    app.standalone_override = standalone_cli;
 
     {
         sigset_t sig_mask;
@@ -1532,7 +1620,9 @@ int main(int argc, char **argv) {
     stb_sysinfo_init_cfg(&app.sys, &app.config);
     setup_status_watch(&app);
     stb_ipc_init(&app.ipc);
-    if (!stb_ipc_connect(&app.ipc, app.sock_override)) {
+    app.wl_wm = stb_wl_wm_create(on_wl_wm_change, &app);
+    bool want_ipc = app.config.use_ipc && !app.standalone_override;
+    if (want_ipc && !stb_ipc_connect(&app.ipc, app.sock_override)) {
         app.ipc_next_retry_ms = monotonic_ms() + app.ipc_retry_ms;
         app.ipc_retry_ms *= 2u;
     }
@@ -1671,7 +1761,7 @@ int main(int argc, char **argv) {
             break;
         }
 
-        struct pollfd pfds[8];
+        struct pollfd pfds[9];
         nfds_t nfds = 0;
         nfds_t idx_wl = nfds++;
         pfds[idx_wl] = (struct pollfd){ .fd = wl_fd, .events = POLLIN };
@@ -1712,6 +1802,12 @@ int main(int argc, char **argv) {
             idx_status = nfds++;
             pfds[idx_status] = (struct pollfd){ .fd = app.status_ifd, .events = POLLIN };
         }
+        nfds_t idx_nl = (nfds_t)-1;
+        int nl_fd = stb_sysinfo_netlink_fd(&app.sys);
+        if (nl_fd >= 0) {
+            idx_nl = nfds++;
+            pfds[idx_nl] = (struct pollfd){ .fd = nl_fd, .events = POLLIN };
+        }
 
         int pr = poll(pfds, nfds, -1);
         if (pr < 0) {
@@ -1751,19 +1847,25 @@ int main(int argc, char **argv) {
 
         if (idx_vol != (nfds_t)-1 && (pfds[idx_vol].revents & (POLLIN | POLLHUP | POLLERR))) {
             if (stb_sysinfo_poll_volume(&app.sys)) {
-                mark_all_bars_redraw(&app);
+                mark_all_bars_right_redraw(&app);
             }
         }
 
         if (idx_bri != (nfds_t)-1 && (pfds[idx_bri].revents & (POLLIN | POLLHUP | POLLERR))) {
             if (stb_sysinfo_poll_brightness(&app.sys)) {
-                mark_all_bars_redraw(&app);
+                mark_all_bars_right_redraw(&app);
             }
         }
 
         if (idx_status != (nfds_t)-1 && (pfds[idx_status].revents & POLLIN)) {
             if (poll_status_inotify(&app)) {
-                mark_all_bars_redraw(&app);
+                mark_all_bars_right_redraw(&app);
+            }
+        }
+
+        if (idx_nl != (nfds_t)-1 && (pfds[idx_nl].revents & (POLLIN | POLLHUP | POLLERR))) {
+            if (stb_sysinfo_poll_netlink(&app.sys)) {
+                mark_all_bars_right_redraw(&app);
             }
         }
 
@@ -1866,16 +1968,21 @@ int main(int argc, char **argv) {
                 struct stb_display_snap cur_snap;
                 capture_display_snap(&app, &cur_snap);
                 if (memcmp(&cur_snap, &app.last_snap, sizeof(cur_snap)) != 0) {
-                    if (snap_non_clock_equal(&cur_snap, &app.last_snap)) {
+                    bool clock_changed = (strcmp(cur_snap.clock_str, app.last_snap.clock_str) != 0);
+                    bool right_changed = !snap_non_clock_equal(&cur_snap, &app.last_snap);
+                    if (clock_changed && !right_changed) {
                         mark_all_bars_clock_redraw(&app);
+                    } else if (right_changed && !clock_changed) {
+                        mark_all_bars_right_redraw(&app);
                     } else {
                         mark_all_bars_redraw(&app);
                     }
                     pending_snap = cur_snap;
                     has_pending_snap = true;
                 }
-                /* Re-attempt wls-wm IPC reconnect with exponential backoff */
-                if (app.ipc.fd < 0 && now_ms >= app.ipc_next_retry_ms) {
+                /* Re-attempt wls-wm IPC reconnect with exponential backoff (disabled in standalone mode) */
+                if (app.config.use_ipc && !app.standalone_override &&
+                    app.ipc.fd < 0 && now_ms >= app.ipc_next_retry_ms) {
                     if (stb_ipc_connect(&app.ipc, app.sock_override)) {
                         app.ipc_retry_ms = 2000u;
                         app.ipc_next_retry_ms = 0;
@@ -1907,6 +2014,7 @@ cleanup:
             app.outputs[i].wl_out = NULL;
         }
     }
+    if (app.wl_wm) stb_wl_wm_destroy(app.wl_wm);
     if (app.cursor_shape_dev) wp_cursor_shape_device_v1_destroy(app.cursor_shape_dev);
     if (app.cursor_shape_mgr) wp_cursor_shape_manager_v1_destroy(app.cursor_shape_mgr);
     if (app.pointer) {

@@ -21,6 +21,7 @@ static void test_config_parser(void) {
     assert(cfg.show_title && cfg.show_workspaces && cfg.show_cpu && cfg.show_ram);
     assert(cfg.show_brightness);
     assert(cfg.show_mic);
+    assert(cfg.use_ipc);
     assert(!cfg.show_kb_layout);
     assert(cfg.output == NULL);
     assert(cfg.status_file == NULL);
@@ -35,6 +36,7 @@ static void test_config_parser(void) {
     FILE *fv = fopen(v04, "w");
     assert(fv);
     fprintf(fv,
+            "ipc = false\n"
             "show_kb_layout = true\n"
             "show_brightness = false\n"
             "show_mic = false\n"
@@ -51,6 +53,7 @@ static void test_config_parser(void) {
             "on_click_status = notify-send status\n");
     fclose(fv);
     assert(stb_config_load_file(&cfg, v04));
+    assert(!cfg.use_ipc);
     assert(cfg.show_kb_layout);
     assert(!cfg.show_brightness);
     assert(!cfg.show_mic);
@@ -80,6 +83,7 @@ static void test_config_parser(void) {
 
     /* Reloading default config.conf clears hooks & resets show_kb_layout/show_mic/status_file cleanly */
     assert(stb_config_load_file(&cfg, "config.conf"));
+    assert(cfg.use_ipc);
     assert(!cfg.show_kb_layout);
     assert(cfg.show_brightness);
     assert(cfg.show_mic);
@@ -561,7 +565,64 @@ static void test_ipc_socketpair_and_security(void) {
     unlink(link_p);
     unlink(target_p);
 
-    printf("[PASS] wls-topbar socketpair IPC & FIFO/symlink security tests\n");
+    /* 3. Tier 3: AF_NETLINK socket & dirty-strip zone rendering */
+    struct stb_config ncfg;
+    stb_config_init_defaults(&ncfg);
+    ncfg.show_volume = false;
+    ncfg.show_mic = false;
+    struct stb_sysinfo nsi;
+    stb_sysinfo_init_cfg(&nsi, &ncfg);
+    int nlfd = stb_sysinfo_netlink_fd(&nsi);
+    /* AF_NETLINK may succeed or be restricted in some containers; poll_netlink must handle both safely */
+    if (nlfd >= 0) {
+        (void)stb_sysinfo_poll_netlink(&nsi);
+    }
+    stb_sysinfo_destroy(&nsi);
+    assert(stb_sysinfo_netlink_fd(&nsi) == -1);
+    assert(!stb_sysinfo_poll_netlink(&nsi));
+
+    /* Dirty-strip zone rendering preserves hitboxes cleanly */
+    struct stb_renderer *r = stb_renderer_create(&ncfg);
+    assert(r != NULL);
+    const int pw = 1280, ph = 30;
+    uint32_t *px = calloc((size_t)pw * (size_t)ph, sizeof(uint32_t));
+    assert(px != NULL);
+    struct stb_wm_state wm;
+    memset(&wm, 0, sizeof(wm));
+    wm.connected = true;
+    wm.has_focused = true;
+    snprintf(wm.focused_app, sizeof(wm.focused_app), "wls-term");
+    snprintf(wm.focused_title, sizeof(wm.focused_title), "shell");
+    wm.ws_len = 2;
+    wm.workspaces[0].index = 0; wm.workspaces[0].active = true; wm.workspaces[0].columns = 1;
+    wm.workspaces[1].index = 1; wm.workspaces[1].active = false; wm.workspaces[1].columns = 1;
+    struct stb_sysinfo rsi;
+    memset(&rsi, 0, sizeof(rsi));
+    rsi.cpu_pct = 20; rsi.cpu_tier = 0;
+    rsi.ram_total_gb = 16.0; rsi.ram_used_gb = 4.2;
+    rsi.net_up = true; rsi.net_wifi = true;
+    struct stb_hitbox hits[STB_MAX_HITBOXES];
+    int hit_count = 0;
+    int rx0 = pw;
+    stb_renderer_draw_zones(r, px, pw, ph, 1.0, &ncfg, &wm, &rsi, "12:00", false, true, -1,
+                            STB_ZONE_ALL, 0, pw, &rx0, hits, &hit_count);
+    assert(hit_count >= 5);
+    assert(rx0 > pw / 2 && rx0 < pw);
+    int full_hits = hit_count;
+    int rx1 = pw;
+    stb_renderer_draw_zones(r, px, pw, ph, 1.0, &ncfg, &wm, &rsi, "12:01", false, true, -1,
+                            STB_ZONE_CENTER, hits[0].px0 - 8, hits[0].px1 + 8, &rx1, hits, &hit_count);
+    assert(hit_count == full_hits);
+    rsi.cpu_pct = 82; rsi.cpu_tier = 3;
+    stb_renderer_draw_zones(r, px, pw, ph, 1.0, &ncfg, &wm, &rsi, "12:01", true, true, -1,
+                            STB_ZONE_RIGHT, rx0 - 16, pw, &rx1, hits, &hit_count);
+    assert(hit_count == full_hits);
+    assert(rx1 > pw / 2 && rx1 < pw);
+    free(px);
+    stb_renderer_destroy(r);
+    stb_config_free(&ncfg);
+
+    printf("[PASS] wls-topbar socketpair IPC, AF_NETLINK, dirty-strip & FIFO/symlink security tests\n");
 }
 
 int main(void) {

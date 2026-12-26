@@ -20,21 +20,26 @@ PROTO_HDRS := \
 	$(BUILD)/wlr-layer-shell-unstable-v1-client-protocol.h \
 	$(BUILD)/fractional-scale-v1-client-protocol.h \
 	$(BUILD)/viewporter-client-protocol.h \
-	$(BUILD)/cursor-shape-v1-client-protocol.h
+	$(BUILD)/cursor-shape-v1-client-protocol.h \
+	$(BUILD)/ext-workspace-v1-client-protocol.h \
+	$(BUILD)/wlr-foreign-toplevel-management-unstable-v1-client-protocol.h
 
 PROTO_SRCS := \
 	$(BUILD)/xdg-shell-protocol.c \
 	$(BUILD)/wlr-layer-shell-unstable-v1-protocol.c \
 	$(BUILD)/fractional-scale-v1-protocol.c \
 	$(BUILD)/viewporter-protocol.c \
-	$(BUILD)/cursor-shape-v1-protocol.c
+	$(BUILD)/cursor-shape-v1-protocol.c \
+	$(BUILD)/ext-workspace-v1-protocol.c \
+	$(BUILD)/wlr-foreign-toplevel-management-unstable-v1-protocol.c
 
 APP_SRCS := \
 	$(SRC)/main.c \
 	$(SRC)/config.c \
 	$(SRC)/render.c \
 	$(SRC)/ipc_client.c \
-	$(SRC)/sysinfo.c
+	$(SRC)/sysinfo.c \
+	$(SRC)/wl_wm.c
 
 APP_OBJS   := $(patsubst $(SRC)/%.c,$(BUILD)/%.o,$(APP_SRCS))
 PROTO_OBJS := $(patsubst $(BUILD)/%.c,$(BUILD)/%.o,$(PROTO_SRCS))
@@ -61,8 +66,8 @@ $(BUILD)/%-protocol.o: $(BUILD)/%-protocol.c | $(BUILD)
 $(BUILD)/wls-topbar: $(APP_OBJS) $(PROTO_OBJS)
 	$(CC) $^ $(LDFLAGS) -o $@
 
-$(BUILD)/test_wls_topbar: tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wls_topbar.h | $(BUILD)
-	$(CC) $(CFLAGS) tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c -lm -o $@
+$(BUILD)/test_wls_topbar: tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wls_topbar.h | $(BUILD)
+	$(CC) $(CFLAGS) tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(shell pkg-config --libs freetype2) -lm -o $@
 
 test: $(BUILD)/test_wls_topbar
 	./$(BUILD)/test_wls_topbar

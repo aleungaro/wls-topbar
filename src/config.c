@@ -42,6 +42,7 @@ static const char *DEFAULT_CONFIG_TEXT =
     "show_battery    = true\n"
     "battery_detailed = true\n"
     "show_kb_layout  = false\n"
+    "ipc             = true\n"
     "# output        = DP-1\n"
     "# status_file   = /run/user/1000/wls-status.txt\n"
     "\n"
@@ -153,6 +154,7 @@ void stb_config_init_defaults(struct stb_config *cfg) {
     cfg->show_battery     = true;
     cfg->battery_detailed = true;
     cfg->show_kb_layout   = false;
+    cfg->use_ipc          = true;
 }
 
 bool stb_config_load_file(struct stb_config *cfg, const char *path) {
@@ -269,6 +271,8 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
             if (!parse_bool(val, &next.battery_detailed)) { ok = false; break; }
         } else if (streq_ci(key, "show_kb_layout")) {
             if (!parse_bool(val, &next.show_kb_layout)) { ok = false; break; }
+        } else if (streq_ci(key, "ipc")) {
+            if (!parse_bool(val, &next.use_ipc)) { ok = false; break; }
         } else if (streq_ci(key, "output")) {
             set_opt_str(&next.output, streq_ci(val, "auto") ? NULL : val);
         } else if (streq_ci(key, "status_file")) {

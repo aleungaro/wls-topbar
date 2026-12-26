@@ -910,30 +910,66 @@ void stb_format_clock(const struct stb_config *cfg, bool show_seconds, char *buf
     }
 }
 
-void stb_renderer_draw(struct stb_renderer *r,
-                       uint32_t *pixels, int phys_w, int phys_h, double scale,
-                       const struct stb_config *cfg,
-                       const struct stb_wm_state *wm,
-                       const struct stb_sysinfo *sys,
-                       const char *clock_str,
-                       bool show_cpu_pct,
-                       bool bat_detailed,
-                       int hover_idx,
-                       struct stb_hitbox *out_hits, int *out_hit_count) {
+void stb_renderer_draw_zones(struct stb_renderer *r,
+                             uint32_t *pixels, int phys_w, int phys_h, double scale,
+                             const struct stb_config *cfg,
+                             const struct stb_wm_state *wm,
+                             const struct stb_sysinfo *sys,
+                             const char *clock_str,
+                             bool show_cpu_pct,
+                             bool bat_detailed,
+                             int hover_idx,
+                             unsigned int zones,
+                             int clear_x0, int clear_x1,
+                             int *out_right_x0,
+                             struct stb_hitbox *out_hits, int *out_hit_count) {
     if (!r || !pixels || phys_w <= 0 || phys_h <= 0 || !cfg) return;
     if (!isfinite(scale) || scale <= 0.0) scale = 1.0;
-    if (out_hit_count) *out_hit_count = 0;
+    if (zones == 0u) zones = STB_ZONE_ALL;
+    bool draw_full = (zones == STB_ZONE_ALL);
+    if (draw_full && out_hit_count) *out_hit_count = 0;
+    if (out_right_x0) *out_right_x0 = phys_w;
 
     int px_font = (int)llround((double)cfg->font_size * scale);
     ensure_font_size(r, px_font);
 
-    /* 1. Translucent dark macOS menu bar surface + crisp 1px bottom hairline */
-    uint32_t bg_u32 = pack_premul(cfg->bg_color.r, cfg->bg_color.g, cfg->bg_color.b, cfg->bg_color.a);
-    size_t total = (size_t)phys_w * (size_t)phys_h;
-    for (size_t i = 0; i < total; i++) {
-        pixels[i] = bg_u32;
+    /* Measure center clock early so partial center-zone clears never clip wider digits */
+    char clock_buf[64] = { 0 };
+    const char *clock_txt = clock_str;
+    if (!clock_txt) {
+        stb_format_clock(cfg, cfg->clock_seconds, clock_buf, sizeof(clock_buf));
+        clock_txt = clock_buf;
     }
-    fill_rect(pixels, phys_w, phys_h, 0, phys_h - 1, phys_w, 1, cfg->border_color);
+    int clock_tw = measure_text(r, clock_txt, true);
+    int clock_pad = (int)llround(10.0 * scale);
+    int clock_x0 = (phys_w - clock_tw) / 2 - clock_pad;
+    int clock_x1 = (phys_w + clock_tw) / 2 + clock_pad;
+
+    /* 1. Clear only the dirty horizontal strip (or full bar on full repaint) + hairline */
+    uint32_t bg_u32 = pack_premul(cfg->bg_color.r, cfg->bg_color.g, cfg->bg_color.b, cfg->bg_color.a);
+    int cx0 = draw_full ? 0 : clear_x0;
+    int cx1 = draw_full ? phys_w : clear_x1;
+    if (!draw_full && zones == STB_ZONE_CENTER) {
+        if (clock_x0 - 2 < cx0) cx0 = clock_x0 - 2;
+        if (clock_x1 + 2 > cx1) cx1 = clock_x1 + 2;
+    }
+    if (cx0 < 0) cx0 = 0;
+    if (cx1 > phys_w) cx1 = phys_w;
+    if (cx0 == 0 && cx1 == phys_w) {
+        size_t total = (size_t)phys_w * (size_t)phys_h;
+        for (size_t i = 0; i < total; i++) {
+            pixels[i] = bg_u32;
+        }
+        fill_rect(pixels, phys_w, phys_h, 0, phys_h - 1, phys_w, 1, cfg->border_color);
+    } else if (cx1 > cx0) {
+        for (int y = 0; y < phys_h; y++) {
+            uint32_t *row = pixels + (size_t)y * (size_t)phys_w;
+            for (int x = cx0; x < cx1; x++) {
+                row[x] = bg_u32;
+            }
+        }
+        fill_rect(pixels, phys_w, phys_h, cx0, phys_h - 1, cx1 - cx0, 1, cfg->border_color);
+    }
 
     int baseline = (phys_h + r->ascender + r->descender) / 2;
     double cy = (double)phys_h * 0.5;
@@ -944,28 +980,28 @@ void stb_renderer_draw(struct stb_renderer *r,
     int gap = (int)llround(10.0 * scale);
 
     /* 2. CENTER ZONE: Calm macOS Date & Clock */
-    char clock_buf[64] = { 0 };
-    const char *clock_txt = clock_str;
-    if (!clock_txt) {
-        stb_format_clock(cfg, cfg->clock_seconds, clock_buf, sizeof(clock_buf));
-        clock_txt = clock_buf;
+    if (zones & STB_ZONE_CENTER) {
+        int clock_hit_idx = (draw_full && out_hit_count) ? *out_hit_count : 0;
+        if (hover_idx >= 0 && hover_idx == clock_hit_idx) {
+            fill_rounded_rect(pixels, phys_w, phys_h,
+                              clock_x0, pill_pad_y, clock_x1 - clock_x0, pill_h,
+                              pill_r, cfg->hover_color);
+        }
+        draw_text(r, pixels, phys_w, phys_h, (phys_w - clock_tw) / 2, baseline,
+                  clock_txt, true, cfg->fg_color, phys_w);
     }
-
-    int clock_tw = measure_text(r, clock_txt, true);
-    int clock_pad = (int)llround(10.0 * scale);
-    int clock_x0 = (phys_w - clock_tw) / 2 - clock_pad;
-    int clock_x1 = (phys_w + clock_tw) / 2 + clock_pad;
-    int clock_hit_idx = out_hit_count ? *out_hit_count : -1;
-    if (hover_idx >= 0 && hover_idx == clock_hit_idx) {
-        fill_rounded_rect(pixels, phys_w, phys_h,
-                          clock_x0, pill_pad_y, clock_x1 - clock_x0, pill_h,
-                          pill_r, cfg->hover_color);
+    if (draw_full) {
+        add_hitbox(out_hits, out_hit_count, scale, STB_HIT_CLOCK, 0, clock_x0, clock_x1);
+    } else if ((zones & STB_ZONE_CENTER) && out_hits && out_hit_count &&
+               *out_hit_count > 0 && out_hits[0].kind == STB_HIT_CLOCK) {
+        out_hits[0].px0 = clock_x0;
+        out_hits[0].px1 = clock_x1;
+        out_hits[0].x0 = (int)llround((double)clock_x0 / scale);
+        out_hits[0].x1 = (int)llround((double)clock_x1 / scale);
     }
-    draw_text(r, pixels, phys_w, phys_h, (phys_w - clock_tw) / 2, baseline,
-              clock_txt, true, cfg->fg_color, phys_w);
-    add_hitbox(out_hits, out_hit_count, scale, STB_HIT_CLOCK, 0, clock_x0, clock_x1);
 
     /* 3. LEFT ZONE: Brand glyph + macOS Active App Name + Workspace Pills + Window Title */
+    if (!(zones & STB_ZONE_LEFT)) goto right_zone;
     int lx = pad_edge;
     bool wm_conn = (wm && wm->connected);
 
@@ -1094,8 +1130,23 @@ void stb_renderer_draw(struct stb_renderer *r,
     }
 
     /* 4. RIGHT ZONE: macOS Menu Bar Status Gadgets (laid out right-to-left) */
+right_zone:
+    if (!(zones & STB_ZONE_RIGHT)) return;
     int rx = phys_w - pad_edge;
     int min_rx = clock_x1 + gap;
+    /* When repainting only the right zone, preserve existing left/center hitboxes and rebuild right ones */
+    if (!draw_full && out_hits && out_hit_count) {
+        int keep = 0;
+        for (int i = 0; i < *out_hit_count; i++) {
+            enum stb_hit_kind k = out_hits[i].kind;
+            if (k == STB_HIT_CLOCK || k == STB_HIT_BRAND ||
+                k == STB_HIT_TITLE || k == STB_HIT_WORKSPACE) {
+                if (keep != i) out_hits[keep] = out_hits[i];
+                keep++;
+            }
+        }
+        *out_hit_count = keep;
+    }
 
     /* 4a. Battery (laptops only — click toggles detailed ETA/W vs compact %) */
     if (cfg->show_battery && sys && sys->has_battery) {
@@ -1360,4 +1411,20 @@ void stb_renderer_draw(struct stb_renderer *r,
             draw_text(r, pixels, phys_w, phys_h, rx + tpad, baseline, tag, true, fc, phys_w);
         }
     }
+    if (out_right_x0) *out_right_x0 = rx;
+}
+
+void stb_renderer_draw(struct stb_renderer *r,
+                       uint32_t *pixels, int phys_w, int phys_h, double scale,
+                       const struct stb_config *cfg,
+                       const struct stb_wm_state *wm,
+                       const struct stb_sysinfo *sys,
+                       const char *clock_str,
+                       bool show_cpu_pct,
+                       bool bat_detailed,
+                       int hover_idx,
+                       struct stb_hitbox *out_hits, int *out_hit_count) {
+    stb_renderer_draw_zones(r, pixels, phys_w, phys_h, scale, cfg, wm, sys,
+                            clock_str, show_cpu_pct, bat_detailed, hover_idx,
+                            STB_ZONE_ALL, 0, phys_w, NULL, out_hits, out_hit_count);
 }

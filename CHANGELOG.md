@@ -2,6 +2,13 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.12.0 (2026-12-26)
+- **Tier 3 Strategic Multi-Compositor, Netlink & Dirty-Strip Rendering:**
+  - Added standalone Wayland protocol fallback (`src/wl_wm.c`) supporting `ext-workspace-v1` (clickable workspace pills with active/urgent state) and `wlr-foreign-toplevel-management-v1` (focused app name, title, and maximized state) when `wls-wm` IPC is unavailable or disabled via `--standalone` / `ipc = false`.
+  - Replaced periodic `/sys/class/net` polling with an event-driven Linux `AF_NETLINK` (`NETLINK_ROUTE`, `RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR`) socket in `src/sysinfo.c` multiplexed directly into the main `poll()` loop (zero new dependencies, automatic fallback if netlink is unavailable).
+  - Added dirty-strip zone rendering (`stb_renderer_draw_zones()`) with per-SHM-slot `has_valid_frame` / `missed_dirty` tracking so clock-only ticks and right-zone telemetry ticks clear, repaint, and damage only the affected horizontal strip instead of redrawing the entire bar.
+  - Preserved the strict 2-library runtime ceiling (`wayland-client`, `freetype2`) and added unit & ASan+UBSan soak coverage for `ipc = false`, `AF_NETLINK`, and dirty-strip zone rendering.
+
 ## v0.11.0 (2026-12-26)
 - **Tier 2 Wayland UX, Clock Alignment & Test Expansion:**
   - Added `wp_cursor_shape_v1` client support (0 extra runtime libraries) so hovering clickable pills shows a pointer hand cursor and empty bar areas restore the default arrow cursor.

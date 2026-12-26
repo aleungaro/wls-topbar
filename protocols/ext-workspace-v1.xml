@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="ext_workspace_v1">
+  <copyright>
+    Copyright © 2019 Christopher Billington
+    Copyright © 2020 Ilia Bozhinov
+    Copyright © 2022 Victoria Brekenfeld
+
+    Permission to use, copy, modify, distribute, and sell this
+    software and its documentation for any purpose is hereby granted
+    without fee, provided that the above copyright notice appear in
+    all copies and that both that copyright notice and this permission
+    notice appear in supporting documentation, and that the name of
+    the copyright holders not be used in advertising or publicity
+    pertaining to distribution of the software without specific,
+    written prior permission.
+  </copyright>
+
+  <interface name="ext_workspace_manager_v1" version="1">
+    <event name="workspace_group">
+      <arg name="workspace_group" type="new_id" interface="ext_workspace_group_handle_v1"/>
+    </event>
+
+    <event name="workspace">
+      <arg name="workspace" type="new_id" interface="ext_workspace_handle_v1"/>
+    </event>
+
+    <request name="commit"/>
+
+    <event name="done"/>
+
+    <event name="finished"/>
+
+    <request name="stop"/>
+  </interface>
+
+  <interface name="ext_workspace_group_handle_v1" version="1">
+    <enum name="group_capabilities" bitfield="true">
+      <entry name="create_workspace" value="1"/>
+    </enum>
+
+    <event name="capabilities">
+      <arg name="capabilities" type="uint" enum="group_capabilities"/>
+    </event>
+
+    <event name="output_enter">
+      <arg name="output" type="object" interface="wl_output"/>
+    </event>
+
+    <event name="output_leave">
+      <arg name="output" type="object" interface="wl_output"/>
+    </event>
+
+    <event name="workspace_enter">
+      <arg name="workspace" type="object" interface="ext_workspace_handle_v1"/>
+    </event>
+
+    <event name="workspace_leave">
+      <arg name="workspace" type="object" interface="ext_workspace_handle_v1"/>
+    </event>
+
+    <event name="removed"/>
+
+    <request name="create_workspace">
+      <arg name="workspace" type="string"/>
+    </request>
+
+    <request name="destroy" type="destructor"/>
+  </interface>
+
+  <interface name="ext_workspace_handle_v1" version="1">
+    <event name="id">
+      <arg name="id" type="string"/>
+    </event>
+
+    <event name="name">
+      <arg name="name" type="string"/>
+    </event>
+
+    <event name="coordinates">
+      <arg name="coordinates" type="array"/>
+    </event>
+
+    <enum name="state" bitfield="true">
+      <entry name="active" value="1"/>
+      <entry name="urgent" value="2"/>
+      <entry name="hidden" value="4"/>
+    </enum>
+
+    <event name="state">
+      <arg name="state" type="uint" enum="state"/>
+    </event>
+
+    <enum name="workspace_capabilities" bitfield="true">
+      <entry name="activate" value="1"/>
+      <entry name="deactivate" value="2"/>
+      <entry name="remove" value="4"/>
+      <entry name="assign" value="8"/>
+    </enum>
+
+    <event name="capabilities">
+      <arg name="capabilities" type="uint" enum="workspace_capabilities"/>
+    </event>
+
+    <event name="removed"/>
+
+    <request name="destroy" type="destructor"/>
+
+    <request name="activate"/>
+
+    <request name="deactivate"/>
+
+    <request name="assign">
+      <arg name="workspace_group" type="object" interface="ext_workspace_group_handle_v1"/>
+    </request>
+
+    <request name="remove"/>
+  </interface>
+</protocol>
