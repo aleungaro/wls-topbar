@@ -362,7 +362,7 @@ bool stb_config_load_auto(struct stb_config *cfg, const char *override_path) {
         }
     }
     if (access(path, R_OK) == 0) {
-        stb_config_load_file(cfg, path);
+        return stb_config_load_file(cfg, path);
     }
     return true;
 }

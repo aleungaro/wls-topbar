@@ -833,11 +833,24 @@ int stb_sysinfo_netlink_fd(const struct stb_sysinfo *si) {
     return si ? si->netlink_fd : -1;
 }
 
+void stb_sysinfo_sync_netlink(struct stb_sysinfo *si, bool enable) {
+    if (!si) return;
+    if (!enable) {
+        if (si->netlink_fd >= 0) {
+            close(si->netlink_fd);
+            si->netlink_fd = -1;
+        }
+    } else if (si->netlink_fd < 0) {
+        si->netlink_fd = open_netlink_route_fd();
+    }
+}
+
 bool stb_sysinfo_poll_netlink(struct stb_sysinfo *si) {
     if (!si || si->netlink_fd < 0) return false;
     bool got_msg = false;
     char buf[4096];
-    for (;;) {
+    /* Bound recv() iterations per poll wakeup to prevent event-loop starvation under veth/link storms */
+    for (int iter = 0; iter < 128; iter++) {
         ssize_t n = recv(si->netlink_fd, buf, sizeof(buf), MSG_DONTWAIT);
         if (n > 0) {
             got_msg = true;
@@ -855,6 +868,11 @@ bool stb_sysinfo_poll_netlink(struct stb_sysinfo *si) {
     }
     if (!got_msg) return false;
 
+    uint64_t now_ms = monotonic_ms();
+    if (si->last_net_ms != 0 && now_ms - si->last_net_ms < 100u) {
+        return false;
+    }
+
     bool prev_up = si->net_up;
     bool prev_wifi = si->net_wifi;
     bool prev_vpn = si->vpn_up;
@@ -862,8 +880,7 @@ bool stb_sysinfo_poll_netlink(struct stb_sysinfo *si) {
     memcpy(prev_iface, si->net_iface, sizeof(prev_iface));
 
     read_net(si);
-    si->last_net_ms = monotonic_ms();
-    if (si->last_net_ms == 0) si->last_net_ms = 1u;
+    si->last_net_ms = now_ms ? now_ms : 1u;
 
     return prev_up != si->net_up || prev_wifi != si->net_wifi ||
            prev_vpn != si->vpn_up || strcmp(prev_iface, si->net_iface) != 0;

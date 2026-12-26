@@ -577,9 +577,20 @@ static void test_ipc_socketpair_and_security(void) {
     if (nlfd >= 0) {
         (void)stb_sysinfo_poll_netlink(&nsi);
     }
+    /* Sync netlink off/on (SIGHUP show_net toggle) */
+    stb_sysinfo_sync_netlink(&nsi, false);
+    assert(stb_sysinfo_netlink_fd(&nsi) == -1);
+    stb_sysinfo_sync_netlink(&nsi, true);
     stb_sysinfo_destroy(&nsi);
     assert(stb_sysinfo_netlink_fd(&nsi) == -1);
     assert(!stb_sysinfo_poll_netlink(&nsi));
+
+    /* Malformed \u escape in IPC JSON must not read past NUL terminator */
+    struct stb_wm_state bad_u;
+    memset(&bad_u, 0, sizeof(bad_u));
+    assert(stb_ipc_parse_state_json("{\"type\":\"state\",\"focused\":{\"app_id\":\"x\",\"title\":\"hi\\u12\"}}", &bad_u));
+    assert(bad_u.has_focused);
+    assert(strcmp(bad_u.focused_app, "x") == 0);
 
     /* Dirty-strip zone rendering preserves hitboxes cleanly */
     struct stb_renderer *r = stb_renderer_create(&ncfg);

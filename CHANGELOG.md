@@ -2,6 +2,13 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.12.1 (2026-12-26)
+- **Security, Protocol & Performance Hardening:**
+  - Restored the `STB_DIRTY_RIGHT` dirty-strip fast path across main-loop redraws, `SIGUSR1`, `SIGCHLD`, and `timerfd` ticks; tracked per-SHM-slot `clock_x`/`clock_w` with tight union bounds so `STB_DIRTY_CLOCK` clears never overlap adjacent widgets or leave ghost pixels across triple-buffered slots.
+  - Tracked and destroyed `ext_workspace_group_handle_v1` proxies cleanly and cleared workspace/toplevel arrays on `finished`/teardown in `src/wl_wm.c`.
+  - Bounded `stb_sysinfo_poll_netlink()` to 128 packets per poll with a 100 ms `read_net()` debounce, and synchronized `AF_NETLINK` + IPC socket state on `SIGHUP` config reload (`stb_sysinfo_sync_netlink()`).
+  - Fixed `SIGCHLD` short-circuit reaping of `brightnessctl`, added `POLLOUT` handling when `wl_display_flush()` returns `EAGAIN`, guarded singleton Wayland globals against multi-seat overwrites, destroyed `app.wl_wm` on early display-connect failure, eliminated `stb_display_snap` padding UB via `memset`/`memcpy`, validated `\uXXXX` hex digits in `parse_json_str()`, handled `EINTR` in `stb_ipc_poll_read()`, and propagated `stb_config_load_file()` failures from `stb_config_load_auto()`.
+
 ## v0.12.0 (2026-12-26)
 - **Tier 3 Strategic Multi-Compositor, Netlink & Dirty-Strip Rendering:**
   - Added standalone Wayland protocol fallback (`src/wl_wm.c`) supporting `ext-workspace-v1` (clickable workspace pills with active/urgent state) and `wlr-foreign-toplevel-management-v1` (focused app name, title, and maximized state) when `wls-wm` IPC is unavailable or disabled via `--standalone` / `ipc = false`.

@@ -1,7 +1,7 @@
 #ifndef WLS_TOPBAR_H
 #define WLS_TOPBAR_H
 
-#define WLS_TOPBAR_VERSION "0.12.0"
+#define WLS_TOPBAR_VERSION "0.12.1"
 
 #include <limits.h>
 #include <stdbool.h>
@@ -241,6 +241,7 @@ bool stb_sysinfo_poll_brightness(struct stb_sysinfo *si);
 void stb_sysinfo_adjust_brightness(struct stb_sysinfo *si, int delta_pct);
 int stb_sysinfo_netlink_fd(const struct stb_sysinfo *si);
 bool stb_sysinfo_poll_netlink(struct stb_sysinfo *si);
+void stb_sysinfo_sync_netlink(struct stb_sysinfo *si, bool enable);
 
 /* ---------- Standalone Wayland WM Protocols (ext-workspace-v1 + wlr-foreign-toplevel) ---------- */
 

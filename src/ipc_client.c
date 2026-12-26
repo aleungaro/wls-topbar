@@ -95,8 +95,10 @@ static bool parse_json_str(const char *start, const char *end, const char *key,
             else if (esc == 'n') ch = ' ';
             else if (esc == 'r') continue;
             else if (esc == 't') ch = ' ';
-            else if (esc == 'u' && v + 4 <= end) {
-                v += 4; /* Skip \uXXXX control escape cleanly */
+            else if (esc == 'u' && v + 4 <= end &&
+                     isxdigit((unsigned char)v[0]) && isxdigit((unsigned char)v[1]) &&
+                     isxdigit((unsigned char)v[2]) && isxdigit((unsigned char)v[3])) {
+                v += 4; /* Skip valid \uXXXX escape cleanly */
                 continue;
             } else {
                 ch = esc;
@@ -362,6 +364,7 @@ bool stb_ipc_poll_read(struct stb_ipc *ipc) {
         }
         ssize_t n = recv(ipc->fd, ipc->in_buf + ipc->in_len, avail, MSG_DONTWAIT);
         if (n < 0) {
+            if (errno == EINTR) continue;
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             stb_ipc_disconnect(ipc);
             return true;

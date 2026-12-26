@@ -9,6 +9,7 @@
 #include <wayland-client.h>
 
 #define STB_WL_MAX_WS        32
+#define STB_WL_MAX_GROUPS    16
 #define STB_WL_MAX_TOPLEVELS 64
 
 struct stb_wl_ws {
@@ -35,6 +36,7 @@ struct stb_wl_toplevel {
 struct stb_wl_wm {
     struct ext_workspace_manager_v1 *ws_mgr;
     struct zwlr_foreign_toplevel_manager_v1 *tl_mgr;
+    struct ext_workspace_group_handle_v1 *groups[STB_WL_MAX_GROUPS];
     struct stb_wl_ws wss[STB_WL_MAX_WS];
     struct stb_wl_toplevel tls[STB_WL_MAX_TOPLEVELS];
     int sorted_ws_slots[STB_MAX_WORKSPACES];
@@ -126,7 +128,7 @@ static void rebuild_state(struct stb_wl_wm *wm) {
     }
 
     if (memcmp(&wm->state, &next, sizeof(next)) != 0) {
-        wm->state = next;
+        memcpy(&wm->state, &next, sizeof(next));
         if (wm->on_change) {
             wm->on_change(wm->userdata);
         }
@@ -198,7 +200,15 @@ static void on_wsg_ws_leave(void *d, struct ext_workspace_group_handle_v1 *g,
     (void)d; (void)g; (void)w;
 }
 static void on_wsg_removed(void *d, struct ext_workspace_group_handle_v1 *g) {
-    (void)d;
+    struct stb_wl_wm *wm = d;
+    if (wm) {
+        for (int i = 0; i < STB_WL_MAX_GROUPS; i++) {
+            if (wm->groups[i] == g) {
+                wm->groups[i] = NULL;
+                break;
+            }
+        }
+    }
     ext_workspace_group_handle_v1_destroy(g);
 }
 
@@ -213,8 +223,18 @@ static const struct ext_workspace_group_handle_v1_listener wsg_listener = {
 
 static void on_wsm_group(void *d, struct ext_workspace_manager_v1 *m,
                          struct ext_workspace_group_handle_v1 *g) {
+    struct stb_wl_wm *wm = d;
     (void)m;
-    ext_workspace_group_handle_v1_add_listener(g, &wsg_listener, d);
+    if (wm) {
+        for (int i = 0; i < STB_WL_MAX_GROUPS; i++) {
+            if (!wm->groups[i]) {
+                wm->groups[i] = g;
+                ext_workspace_group_handle_v1_add_listener(g, &wsg_listener, wm);
+                return;
+            }
+        }
+    }
+    ext_workspace_group_handle_v1_destroy(g);
 }
 
 static void on_wsm_workspace(void *d, struct ext_workspace_manager_v1 *m,
@@ -240,10 +260,26 @@ static void on_wsm_done(void *d, struct ext_workspace_manager_v1 *m) {
     rebuild_state(wm);
 }
 
+static void clear_all_workspaces(struct stb_wl_wm *wm) {
+    for (int i = 0; i < STB_WL_MAX_GROUPS; i++) {
+        if (wm->groups[i]) {
+            ext_workspace_group_handle_v1_destroy(wm->groups[i]);
+            wm->groups[i] = NULL;
+        }
+    }
+    for (int i = 0; i < STB_WL_MAX_WS; i++) {
+        if (wm->wss[i].used && wm->wss[i].handle) {
+            ext_workspace_handle_v1_destroy(wm->wss[i].handle);
+        }
+        memset(&wm->wss[i], 0, sizeof(wm->wss[i]));
+    }
+}
+
 static void on_wsm_finished(void *d, struct ext_workspace_manager_v1 *m) {
     struct stb_wl_wm *wm = d;
     if (wm && wm->ws_mgr == m) {
         wm->ws_mgr = NULL;
+        clear_all_workspaces(wm);
         rebuild_state(wm);
     }
     ext_workspace_manager_v1_destroy(m);
@@ -336,10 +372,20 @@ static void on_tlm_toplevel(void *d, struct zwlr_foreign_toplevel_manager_v1 *m,
     zwlr_foreign_toplevel_handle_v1_destroy(h);
 }
 
+static void clear_all_toplevels(struct stb_wl_wm *wm) {
+    for (int i = 0; i < STB_WL_MAX_TOPLEVELS; i++) {
+        if (wm->tls[i].used && wm->tls[i].handle) {
+            zwlr_foreign_toplevel_handle_v1_destroy(wm->tls[i].handle);
+        }
+        memset(&wm->tls[i], 0, sizeof(wm->tls[i]));
+    }
+}
+
 static void on_tlm_finished(void *d, struct zwlr_foreign_toplevel_manager_v1 *m) {
     struct stb_wl_wm *wm = d;
     if (wm && wm->tl_mgr == m) {
         wm->tl_mgr = NULL;
+        clear_all_toplevels(wm);
         rebuild_state(wm);
     }
     zwlr_foreign_toplevel_manager_v1_destroy(m);
@@ -362,16 +408,8 @@ struct stb_wl_wm *stb_wl_wm_create(void (*on_change)(void *), void *userdata) {
 
 void stb_wl_wm_destroy(struct stb_wl_wm *wm) {
     if (!wm) return;
-    for (int i = 0; i < STB_WL_MAX_WS; i++) {
-        if (wm->wss[i].used && wm->wss[i].handle) {
-            ext_workspace_handle_v1_destroy(wm->wss[i].handle);
-        }
-    }
-    for (int i = 0; i < STB_WL_MAX_TOPLEVELS; i++) {
-        if (wm->tls[i].used && wm->tls[i].handle) {
-            zwlr_foreign_toplevel_handle_v1_destroy(wm->tls[i].handle);
-        }
-    }
+    clear_all_workspaces(wm);
+    clear_all_toplevels(wm);
     if (wm->ws_mgr) {
         ext_workspace_manager_v1_stop(wm->ws_mgr);
         ext_workspace_manager_v1_destroy(wm->ws_mgr);
