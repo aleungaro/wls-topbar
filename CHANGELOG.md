@@ -2,6 +2,14 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.10.2 (2026-12-26)
+- **Tier 1 Security, Reliability & Integration Hardening:**
+  - Replaced flat `strstr` JSON key lookup with a string- and nesting-aware scanner in `src/ipc_client.c`, preventing window titles containing JSON substrings from spoofing bar state.
+  - Cleared `ipc->state` on `stb_ipc_disconnect()` and guarded title/mode-badge rendering with `wm->connected` so stale titles/badges disappear on compositor disconnect.
+  - Filtered `scope == "Device"` in `scan_power_supply()` so Bluetooth/HID peripheral batteries never shadow laptop batteries, and added 200 ms jitter slack to net/battery/backlight throttles.
+  - Added `SIGCHLD`, `SIGINT`, and `SIGTERM` to `signalfd` (eliminating `wpctl`/`brightnessctl` EOF-vs-`waitpid` stalls), re-checked redraws after `wl_display_prepare_read()`, reset `bitmap_cap = 0` in `clear_glyph_cache()`, and added `-v`/`--version` + CLI argument validation.
+  - Commented `NoNewPrivileges`/`RestrictSUIDSGID` in `extra/wls-topbar.service` so `on_click_*` hooks using `sudo`/`pkexec` work; switched `Makefile` to `CC ?= gcc` + explicit `-fPIE`/`-pie`; stripped release binary in `release.yml`; synced docs/manpage/`BENCHMARKS.md` and added `DT_NEEDED`/`build/bench`/manpage checks in CI.
+
 ## v0.10.1 (2026-12-19)
 - **Phase 3 Release Checksum Automation:** Updated `.github/workflows/release.yml` to compute the real tag-tarball SHA-256 checksum and attach an AUR-ready `PKGBUILD` to GitHub Releases.
 

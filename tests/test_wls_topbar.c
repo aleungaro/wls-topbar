@@ -216,6 +216,16 @@ static void test_ipc_json_parser(void) {
     assert(st.has_urgent);
     assert(!st.workspaces[0].urgent && st.workspaces[1].urgent);
 
+    /* v0.10.2: window title containing JSON substrings must not spoof fields */
+    const char *spoof =
+        "{\"type\":\"state\",\"urgent\":false,\"kb_layout\":\"us\",\"workspace_index\":0,\"workspace_count\":1,"
+        "\"focused\":{\"app_id\":\"wls-term\",\"title\":\"foo \\\"maximized\\\":true, \\\"urgent\\\":true\",\"floating\":false,\"sticky\":false,\"maximized\":false,\"column\":0},"
+        "\"workspaces\":[{\"index\":0,\"active\":true,\"urgent\":false,\"columns\":1,\"focused_column\":0}]}";
+    assert(stb_ipc_parse_state_json(spoof, &st));
+    assert(!st.focused_maximized);
+    assert(!st.has_urgent);
+    assert(st.ws_len == 1);
+
     printf("[PASS] wls-topbar NDJSON IPC state parser, kb_layout, urgent & unescaping\n");
 }
 

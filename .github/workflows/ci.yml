@@ -46,8 +46,9 @@ jobs:
           HDR_VER="$(awk -F'"' '/#define WLS_TOPBAR_VERSION/{print $2; exit}' src/wls_topbar.h)"
           PKG_VER="$(awk -F'=' '/^pkgver=/{print $2; exit}' extra/PKGBUILD)"
           SRC_VER="$(awk -F' = ' '/^[[:space:]]*pkgver = /{print $2; exit}' extra/.SRCINFO)"
-          if [[ "$HDR_VER" != "$PKG_VER" || "$HDR_VER" != "$SRC_VER" ]]; then
-            echo "Version mismatch: HDR='$HDR_VER' PKGBUILD='$PKG_VER' SRCINFO='$SRC_VER'" >&2
+          MAN_VER="$(awk -F'"' '/^\.TH WLS-TOPBAR /{print $4; exit}' extra/wls-topbar.1)"
+          if [[ "$HDR_VER" != "$PKG_VER" || "$HDR_VER" != "$SRC_VER" || "wls-topbar $HDR_VER" != "$MAN_VER" ]]; then
+            echo "Version mismatch: HDR='$HDR_VER' PKGBUILD='$PKG_VER' SRCINFO='$SRC_VER' MAN='$MAN_VER'" >&2
             exit 1
           fi
           GROFF_WARNINGS="$(groff -man -Tutf8 -ww -z extra/wls-topbar.1 2>&1)"
@@ -59,6 +60,16 @@ jobs:
 
       - name: Build wls-topbar
         run: make clean all
+
+      - name: Verify 2-lib ceiling & build benchmark
+        run: |
+          set -euo pipefail
+          NON_CORE="$(readelf -d build/wls-topbar | awk '/\(NEEDED\)/{gsub(/[\[\]]/,"",$5); if ($5 != "libc.so.6" && $5 != "libm.so.6") print $5}' | wc -l)"
+          if [[ "$NON_CORE" -gt 2 ]]; then
+            echo "DT_NEEDED ceiling exceeded: $NON_CORE > 2" >&2
+            exit 1
+          fi
+          make build/bench
 
       - name: Run unit tests
         run: make test

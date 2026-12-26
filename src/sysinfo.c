@@ -268,6 +268,11 @@ static void scan_power_supply(struct stb_sysinfo *si) {
                 mains_online_found = is_on;
             }
         } else if (strcmp(type, "Battery") == 0 && si->bat_name[0] == '\0') {
+            char scope[32] = { 0 };
+            if (read_sysfs_str(ent->d_name, "scope", scope, sizeof(scope)) &&
+                strcmp(scope, "Device") == 0) {
+                continue; /* Ignore Bluetooth/HID peripheral batteries */
+            }
             snprintf(si->bat_name, sizeof(si->bat_name), "%.127s", ent->d_name);
         }
     }
@@ -973,19 +978,19 @@ void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,
         read_mem(si);
     }
     if (show_net) {
-        if (force || si->last_net_ms == 0 || now - si->last_net_ms >= 5000u) {
+        if (force || si->last_net_ms == 0 || now - si->last_net_ms >= 4800u) {
             read_net(si);
             si->last_net_ms = now > 0 ? now : 1u;
         }
     }
     if (show_bat) {
-        if (force || si->last_bat_ms == 0 || now - si->last_bat_ms >= 15000u) {
+        if (force || si->last_bat_ms == 0 || now - si->last_bat_ms >= 14800u) {
             read_battery(si);
             si->last_bat_ms = now > 0 ? now : 1u;
         }
     }
     if (show_bri) {
-        if (force || si->last_bri_ms == 0 || now - si->last_bri_ms >= 15000u) {
+        if (force || si->last_bri_ms == 0 || now - si->last_bri_ms >= 14800u) {
             (void)read_brightness(si);
             si->last_bri_ms = now > 0 ? now : 1u;
         }

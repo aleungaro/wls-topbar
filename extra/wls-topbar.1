@@ -1,4 +1,4 @@
-.TH WLS-TOPBAR 1 "2026-12-15" "wls-topbar 0.8.0" "User Commands"
+.TH WLS-TOPBAR 1 "2026-12-26" "wls-topbar 0.10.2" "User Commands"
 .SH NAME
 wls-topbar \- Wayland Simple Topbar (minimal macOS-inspired Wayland top bar)
 .SH SYNOPSIS
@@ -6,6 +6,7 @@ wls-topbar \- Wayland Simple Topbar (minimal macOS-inspired Wayland top bar)
 .RI [ \-c | \-\-config " " PATH ]
 .RI [ \-s | \-\-socket " " PATH ]
 .RI [ \-o | \-\-output " " NAME ]
+.RI [ \-v | \-\-version ]
 .RI [ \-h | \-\-help ]
 .SH DESCRIPTION
 .B wls-topbar
@@ -39,7 +40,10 @@ using \fBWLS_WM_SOCKET\fR or automatic socket discovery.
 .BR \-o ", " \-\-output " " \fINAME\fR
 Target a specific Wayland output by name (for example \fBDP-1\fR or
 \fBeDP-1\fR). Overrides the \fBoutput\fR configuration key. If the requested
-output is not found, \fBwls-topbar\fR falls back to the default output.
+output is not connected yet, \fBwls-topbar\fR waits for hotplug.
+.TP
+.BR \-v ", " \-\-version
+Print version string and exit.
 .TP
 .BR \-h ", " \-\-help
 Print usage summary to standard error and exit.

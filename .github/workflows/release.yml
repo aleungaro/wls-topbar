@@ -121,6 +121,7 @@ jobs:
           STAGE_DIR="${STAGE_ROOT}/wls-topbar-${TAG}"
 
           install -Dm755 build/wls-topbar "dist/${BIN_ARTIFACT}"
+          strip --strip-unneeded "dist/${BIN_ARTIFACT}"
 
           make DESTDIR="${STAGE_DIR}" PREFIX=/usr install
           install -Dm644 LICENSE "${STAGE_DIR}/LICENSE"

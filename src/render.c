@@ -442,6 +442,7 @@ static void clear_glyph_cache(struct stb_renderer *r) {
     for (int i = 0; i < GLYPH_CACHE_CAP; i++) {
         free(r->cache[i].bitmap);
         r->cache[i].bitmap = NULL;
+        r->cache[i].bitmap_cap = 0;
         r->cache[i].valid = false;
     }
 }
@@ -1069,7 +1070,7 @@ void stb_renderer_draw(struct stb_renderer *r,
     }
 
     /* 3d. Subtle Window Title (truncated gracefully before center clock) */
-    if (cfg->show_title && wm && wm->has_focused && wm->focused_title[0] != '\0') {
+    if (cfg->show_title && wm && wm->connected && wm->has_focused && wm->focused_title[0] != '\0') {
         int avail = clock_x0 - gap - lx;
         if (avail > (int)llround(60.0 * scale)) {
             char trunc[192];
@@ -1319,8 +1320,8 @@ void stb_renderer_draw(struct stb_renderer *r,
         }
     }
 
-    /* 4g. Optional subtle mode badge (PiP / Float / Max) */
-    if (wm && wm->has_focused &&
+    /* 4h. Optional subtle mode badge (PiP / Float / Max) */
+    if (wm && wm->connected && wm->has_focused &&
         (wm->focused_sticky || wm->focused_floating || wm->focused_maximized)) {
         const char *tag;
         struct stb_color bc;

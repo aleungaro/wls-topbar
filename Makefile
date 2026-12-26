@@ -1,18 +1,18 @@
 PREFIX  ?= /usr/local
 DESTDIR ?=
 
-CC      := gcc
+CC      ?= gcc
 SCANNER := wayland-scanner
 BUILD   := build
 PROTO   := protocols
 SRC     := src
 
 PKG_DEPS := wayland-client freetype2
-CFLAGS   ?= -O2 -g -fstack-protector-strong -D_FORTIFY_SOURCE=2
+CFLAGS   ?= -O2 -g -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE
 CFLAGS   += -std=c11 -Wall -Wextra -Wpedantic -Wno-unused-parameter \
             -D_POSIX_C_SOURCE=200809L -I$(SRC) -I$(BUILD) \
             $(shell pkg-config --cflags $(PKG_DEPS))
-LDFLAGS  ?= -Wl,-z,relro,-z,now
+LDFLAGS  ?= -Wl,-z,relro,-z,now -pie
 LDFLAGS  += $(shell pkg-config --libs $(PKG_DEPS)) -lm
 
 PROTO_HDRS := \

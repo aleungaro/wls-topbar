@@ -15,19 +15,45 @@
 
 /* ---------- Minimal Zero-Dep JSON Field Extractors ---------- */
 
+/* String- and nesting-aware JSON object key lookup at the top level of [start, end). */
 static const char *find_json_key(const char *start, const char *end, const char *key) {
-    char pat[64];
-    int plen = snprintf(pat, sizeof(pat), "\"%s\":", key);
-    if (plen <= 0 || (size_t)plen >= sizeof(pat)) return NULL;
-
+    if (!start || !end || start >= end || !key || !key[0]) return NULL;
+    size_t klen = strlen(key);
     const char *p = start;
-    while (p && p < end) {
-        const char *hit = strstr(p, pat);
-        if (!hit || hit >= end || hit + plen > end) return NULL;
-        const char *val = hit + plen;
-        while (val < end && isspace((unsigned char)*val)) val++;
-        if (val >= end) return NULL;
-        return val;
+    while (p < end && isspace((unsigned char)*p)) p++;
+    if (p < end && *p == '{') p++;
+
+    int depth = 0;
+    while (p < end) {
+        char c = *p;
+        if (c == '"') {
+            const char *kstart = p + 1;
+            p++;
+            while (p < end && *p != '"') {
+                if (*p == '\\' && p + 1 < end) p += 2;
+                else p++;
+            }
+            if (p >= end) return NULL;
+            size_t slen = (size_t)(p - kstart);
+            p++; /* skip closing '"' */
+            const char *q = p;
+            while (q < end && isspace((unsigned char)*q)) q++;
+            if (depth == 0 && q < end && *q == ':') {
+                q++;
+                while (q < end && isspace((unsigned char)*q)) q++;
+                if (slen == klen && memcmp(kstart, key, klen) == 0) {
+                    return (q < end) ? q : NULL;
+                }
+                p = q;
+            }
+            continue;
+        }
+        if (c == '{' || c == '[') depth++;
+        else if (c == '}' || c == ']') {
+            if (depth == 0) return NULL;
+            depth--;
+        }
+        p++;
     }
     return NULL;
 }
@@ -275,7 +301,7 @@ void stb_ipc_disconnect(struct stb_ipc *ipc) {
     }
     ipc->in_len = 0;
     ipc->discard_line = false;
-    ipc->state.connected = false;
+    memset(&ipc->state, 0, sizeof(ipc->state));
 }
 
 bool stb_ipc_connect(struct stb_ipc *ipc, const char *override_sock) {

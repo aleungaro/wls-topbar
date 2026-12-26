@@ -1405,15 +1405,33 @@ int main(int argc, char **argv) {
     const char *out_override = NULL;
 
     for (int i = 1; i < argc; i++) {
-        if ((strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) && i + 1 < argc) {
+        if (strcmp(argv[i], "-c") == 0 || strcmp(argv[i], "--config") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "wls-topbar: %s requires a path argument\n", argv[i]);
+                return 1;
+            }
             cfg_path = argv[++i];
-        } else if ((strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--socket") == 0) && i + 1 < argc) {
+        } else if (strcmp(argv[i], "-s") == 0 || strcmp(argv[i], "--socket") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "wls-topbar: %s requires a socket path\n", argv[i]);
+                return 1;
+            }
             sock_path = argv[++i];
-        } else if ((strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) && i + 1 < argc) {
+        } else if (strcmp(argv[i], "-o") == 0 || strcmp(argv[i], "--output") == 0) {
+            if (i + 1 >= argc) {
+                fprintf(stderr, "wls-topbar: %s requires an output name\n", argv[i]);
+                return 1;
+            }
             out_override = argv[++i];
-        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            fprintf(stderr, "Usage: wls-topbar [-c <config.conf>] [-s <wls-wm.sock>] [-o <output>]\n");
+        } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--version") == 0) {
+            printf("wls-topbar %s\n", WLS_TOPBAR_VERSION);
             return 0;
+        } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
+            fprintf(stderr, "Usage: wls-topbar [-c <config.conf>] [-s <wls-wm.sock>] [-o <output>] [-v|--version]\n");
+            return 0;
+        } else {
+            fprintf(stderr, "wls-topbar: unknown option '%s'\n", argv[i]);
+            return 1;
         }
     }
 
@@ -1440,6 +1458,9 @@ int main(int argc, char **argv) {
         sigemptyset(&sig_mask);
         sigaddset(&sig_mask, SIGUSR1);
         sigaddset(&sig_mask, SIGHUP);
+        sigaddset(&sig_mask, SIGCHLD);
+        sigaddset(&sig_mask, SIGINT);
+        sigaddset(&sig_mask, SIGTERM);
         if (sigprocmask(SIG_BLOCK, &sig_mask, NULL) == 0) {
             app.sfd = signalfd(-1, &sig_mask, SFD_NONBLOCK | SFD_CLOEXEC);
         }
@@ -1570,10 +1591,26 @@ int main(int argc, char **argv) {
             has_pending_snap = false;
         }
 
+        bool dispatched_pending = false;
         while (wl_display_prepare_read(app.display) != 0) {
             if (wl_display_dispatch_pending(app.display) < 0) {
                 exit_code = 1;
                 goto cleanup;
+            }
+            dispatched_pending = true;
+        }
+        if (dispatched_pending) {
+            bool pending_draw = false;
+            for (int i = 0; i < app.output_count; i++) {
+                struct stb_bar *bar = app.outputs[i].bar;
+                if (bar && bar->needs_redraw && !bar->frame_cb) {
+                    pending_draw = true;
+                    break;
+                }
+            }
+            if (pending_draw) {
+                wl_display_cancel_read(app.display);
+                continue;
             }
         }
         if (wl_display_flush(app.display) < 0 && errno != EAGAIN) {
@@ -1698,11 +1735,27 @@ int main(int argc, char **argv) {
             struct signalfd_siginfo ssi;
             bool got_usr1 = false;
             bool got_hup = false;
+            bool got_chld = false;
+            bool got_term = false;
             while (read(app.sfd, &ssi, sizeof(ssi)) == (ssize_t)sizeof(ssi)) {
                 if (ssi.ssi_signo == SIGUSR1) {
                     got_usr1 = true;
                 } else if (ssi.ssi_signo == SIGHUP) {
                     got_hup = true;
+                } else if (ssi.ssi_signo == SIGCHLD) {
+                    got_chld = true;
+                } else if (ssi.ssi_signo == SIGINT || ssi.ssi_signo == SIGTERM) {
+                    got_term = true;
+                }
+            }
+            if (got_term) {
+                app.running = false;
+                break;
+            }
+            if (got_chld) {
+                reap_hook_pids(&app);
+                if (stb_sysinfo_poll_volume(&app.sys) || stb_sysinfo_poll_brightness(&app.sys)) {
+                    mark_all_bars_redraw(&app);
                 }
             }
             if (got_hup) {

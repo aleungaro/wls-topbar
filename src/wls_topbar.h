@@ -1,7 +1,7 @@
 #ifndef WLS_TOPBAR_H
 #define WLS_TOPBAR_H
 
-#define WLS_TOPBAR_VERSION "0.10.1"
+#define WLS_TOPBAR_VERSION "0.10.2"
 
 #include <limits.h>
 #include <stdbool.h>
@@ -323,4 +323,4 @@ void stb_renderer_draw(struct stb_renderer *r,
                        int hover_idx,
                        struct stb_hitbox *out_hits, int *out_hit_count);
 
-#endif /* SCROLLTB_H */
+#endif /* WLS_TOPBAR_H */
