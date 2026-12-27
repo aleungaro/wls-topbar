@@ -2,6 +2,22 @@
 
 Notable highlights for each release of **wls-topbar** (formerly `scrolltb`).
 
+## v0.13.0 (2026-12-27)
+- **Netlink, IPC, Wayland & Async Probe Resilience:**
+  - Added trailing-edge `AF_NETLINK` rescan (`net_dirty`) with a `<= 100 ms` bounded `poll()` debounce window that returns cleanly to `timeout = -1` (0 idle wakeups) once flushed.
+  - Added `socket_is_live()` (`SO_PEERCRED` verified) and `lstat()` ownership checks to socket discovery so stale `.sock` files never shadow a live compositor socket; capped `stb_ipc_poll_read()` to 64 lines per tick with `stb_ipc_has_pending()` draining; triggered immediate redraw + reconnect backoff on `stb_ipc_send_action()` disconnect; bounded `poll()` for active IPC backoff and 2 s `wpctl`/`brightnessctl` deadlines.
+  - Cleared `has_volume = false` when `wpctl` fails or returns empty; added `ENOENT`/exit-127 backoff for `brightnessctl`; supported multi-USB-C `Mains` AC adapters and late-appearing batteries; handled `status_file` `IN_IGNORED`/missing-directory recovery; added blocking child reaping in `stb_sysinfo_destroy()` and `F_DUPFD_CLOEXEC` stdio FD collision guards in `posix_spawn`.
+  - Stored `wl_output` protocol versions and called `wl_output_release()` (v3+) and `wl_seat_release()` (v5+); handled `wl_seat` removal in `on_global_remove()`; guarded `bar->configured` before drawing and waited for compositor `configure` on `SIGHUP` height resize; added 5×100 ms startup `wl_display_connect()` retry; fixed `signalfd()` fallback unblocking + top-of-loop signal flags; fixed `rt_tfd` wall-clock minute re-alignment using `tv_nsec` subtraction; added fatal Wayland/poll error diagnostics.
+- **Multi-Monitor Bar, Narrow Layout, Shared Theme & Companion Helpers:**
+  - Parsed `wls-wm` `get-state` `outputs[]`, `output`, `scale`, and `locked` fields, rendering per-output active workspaces, scale, and focused-output accents across multi-monitor setups (with seamless single-output fallback) and optional `show_output = true` indicator.
+  - Added two-pass priority right-zone layout so `PiP`/`Float`/`Max` mode badges and `status_file` text are never starved on narrow bars; added standalone `ext-workspace-v1` mouse-wheel workspace scrolling and suppressed dead `BRAND`/`TITLE` click hitboxes when `wls-wm` IPC is inactive.
+  - Added `theme = <path>` shared `wls` suite theme include (depth 1, `~/` expansion, `#RRGGBB` preserving `0xE8` bg alpha + `#RRGGBBAA`, explicit post-`theme` key override, atomic rollback), unified dark default palette (`#14171EE8`, `#DCE3F0FF`, `#7FC8FFFF`, `#7A8599FF`, `#2C3444FF`), unified booleans (`true|false|on|off|yes|no|1|0`), validated `strtol()` with `file:line` & overlong-line/`ferror()` diagnostics, `--check-config`, and zero-dep `WLS_TOPBAR_LOG` (`error|warn|info|debug`).
+  - Added zero-DBus POSIX `extra/status-helpers/` (`wls-status-media.sh`, `wls-status-dnd.sh`, `wls-status-bt.sh`) using same-dir `mktemp` + control-char sanitization (plus control-char stripping in `stb_read_status_file()`).
+- **Packaging, CI/Release Parity & Expanded Tests:**
+  - Fixed `extra/wls-topbar.service` (`@PREFIX@` substitution in `Makefile`, `ExecReload`, `ConditionEnvironment=WAYLAND_DISPLAY`, `KillMode=process`, removed `ProtectSystem=strict` and aligned `# LockPersonality=yes` for user units).
+  - Updated CI & release workflows with `-Werror`, `gcc -fanalyzer`, `systemd-analyze verify`, `shellcheck` on status helpers, `DT_NEEDED <= 2` + 4-file version parity checks, stripped tarball binaries, and `.SRCINFO` generation.
+  - Expanded `tests/test_wls_topbar.c` to 11 suites with PID-scoped/`mkdtemp` temp paths covering `wl_wm.c`, `theme = ...`, multi-output IPC/render, fragmented/oversized IPC, real async `wpctl`, `net_dirty` debounce, and config error diagnostics while preserving the strict `<= 2` non-core `DT_NEEDED` ceiling.
+
 ## v0.12.1 (2026-12-26)
 - **Security, Protocol & Performance Hardening:**
   - Restored the `STB_DIRTY_RIGHT` dirty-strip fast path across main-loop redraws, `SIGUSR1`, `SIGCHLD`, and `timerfd` ticks; tracked per-SHM-slot `clock_x`/`clock_w` with tight union bounds so `STB_DIRTY_CLOCK` clears never overlap adjacent widgets or leave ghost pixels across triple-buffered slots.

@@ -3,17 +3,20 @@ Description=wls-topbar — Wayland Simple Topbar
 # Note: Do not enable if your compositor config already runs `exec = wls-topbar`.
 PartOf=graphical-session.target
 After=graphical-session.target
+ConditionEnvironment=WAYLAND_DISPLAY
 
 [Service]
 Type=simple
-ExecStart=/usr/bin/wls-topbar
+ExecStart=@PREFIX@/bin/wls-topbar
+ExecReload=/bin/kill -HUP $MAINPID
 Restart=on-failure
 RestartSec=1
-# Uncomment below if none of your on_click_* hooks invoke sudo/pkexec:
+KillMode=process
+# Uncomment below if none of your on_click_* hooks invoke sudo/pkexec
+# (LockPersonality=yes implicitly enforces NoNewPrivileges=yes in user units):
 # NoNewPrivileges=yes
 # RestrictSUIDSGID=yes
-ProtectSystem=strict
-LockPersonality=yes
+# LockPersonality=yes
 
 [Install]
 WantedBy=graphical-session.target

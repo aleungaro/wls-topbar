@@ -65,6 +65,7 @@ static void rebuild_state(struct stb_wl_wm *wm) {
     struct stb_wm_state next;
     memset(&next, 0, sizeof(next));
     next.connected = (wm->ws_mgr != NULL || wm->tl_mgr != NULL);
+    next.standalone = true;
 
     /* Collect visible workspaces into sorted order */
     int order[STB_WL_MAX_WS];
@@ -457,3 +458,48 @@ bool stb_wl_wm_activate_workspace(struct stb_wl_wm *wm, int index) {
     ext_workspace_manager_v1_commit(wm->ws_mgr);
     return true;
 }
+
+#ifdef STB_TESTING
+void stb_wl_wm_test_set_ws(struct stb_wl_wm *wm, int slot, const char *name,
+                           uint32_t state, bool has_coord, uint32_t coord_x) {
+    if (!wm || slot < 0 || slot >= STB_WL_MAX_WS) return;
+    if (!name) {
+        memset(&wm->wss[slot], 0, sizeof(wm->wss[slot]));
+        return;
+    }
+    memset(&wm->wss[slot], 0, sizeof(wm->wss[slot]));
+    wm->wss[slot].wm = wm;
+    wm->wss[slot].used = true;
+    wm->wss[slot].state = state;
+    wm->wss[slot].has_coord = has_coord;
+    wm->wss[slot].coord_x = coord_x;
+    sanitize_copy(wm->wss[slot].name, sizeof(wm->wss[slot].name), name);
+}
+
+void stb_wl_wm_test_set_toplevel(struct stb_wl_wm *wm, int slot, const char *app_id,
+                                 const char *title, bool activated, bool maximized,
+                                 bool fullscreen) {
+    if (!wm || slot < 0 || slot >= STB_WL_MAX_TOPLEVELS) return;
+    if (!app_id && !title) {
+        memset(&wm->tls[slot], 0, sizeof(wm->tls[slot]));
+        return;
+    }
+    memset(&wm->tls[slot], 0, sizeof(wm->tls[slot]));
+    wm->tls[slot].wm = wm;
+    wm->tls[slot].used = true;
+    wm->tls[slot].activated = activated;
+    wm->tls[slot].maximized = maximized;
+    wm->tls[slot].fullscreen = fullscreen;
+    sanitize_copy(wm->tls[slot].app_id, sizeof(wm->tls[slot].app_id), app_id);
+    sanitize_copy(wm->tls[slot].title, sizeof(wm->tls[slot].title), title);
+}
+
+void stb_wl_wm_test_rebuild(struct stb_wl_wm *wm) {
+    if (!wm) return;
+    /* Simulate managers present so next.connected becomes true when any ws/tl exists */
+    struct ext_workspace_manager_v1 *saved_ws = wm->ws_mgr;
+    if (!wm->ws_mgr) wm->ws_mgr = (struct ext_workspace_manager_v1 *)(uintptr_t)1;
+    rebuild_state(wm);
+    wm->ws_mgr = saved_ws;
+}
+#endif

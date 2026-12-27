@@ -43,6 +43,7 @@ jobs:
           set -euo pipefail
           bash -n extra/PKGBUILD
           shellcheck -s bash -e SC2034,SC2154 extra/PKGBUILD
+          shellcheck -s sh extra/status-helpers/*.sh
           HDR_VER="$(awk -F'"' '/#define WLS_TOPBAR_VERSION/{print $2; exit}' src/wls_topbar.h)"
           PKG_VER="$(awk -F'=' '/^pkgver=/{print $2; exit}' extra/PKGBUILD)"
           SRC_VER="$(awk -F' = ' '/^[[:space:]]*pkgver = /{print $2; exit}' extra/.SRCINFO)"
@@ -58,10 +59,16 @@ jobs:
             exit 1
           fi
 
-      - name: Build wls-topbar
-        run: make clean all
+      - name: Build wls-topbar (-Werror)
+        run: make clean all EXTRA_CFLAGS=-Werror
 
-      - name: Verify 2-lib ceiling & build benchmark
+      - name: Static analysis (gcc -fanalyzer)
+        run: |
+          set -euo pipefail
+          make clean
+          make all EXTRA_CFLAGS="-fanalyzer -Werror"
+
+      - name: Verify 2-lib ceiling, --check-config & build benchmark
         run: |
           set -euo pipefail
           NON_CORE="$(readelf -d build/wls-topbar | awk '/\(NEEDED\)/{gsub(/[\[\]]/,"",$5); if ($5 != "libc.so.6" && $5 != "libm.so.6") print $5}' | wc -l)"
@@ -69,20 +76,26 @@ jobs:
             echo "DT_NEEDED ceiling exceeded: $NON_CORE > 2" >&2
             exit 1
           fi
-          make build/bench
+          ./build/wls-topbar --check-config -c config.conf
+          make build/bench EXTRA_CFLAGS=-Werror
 
       - name: Run unit tests
-        run: make test
+        run: make test EXTRA_CFLAGS=-Werror
 
       - name: Run ASan + UBSan soak tests
-        run: make soak
+        run: make soak EXTRA_CFLAGS=-Werror
 
-      - name: Verify staged install
+      - name: Verify staged install & systemd unit
         run: |
+          set -euo pipefail
           make DESTDIR=/tmp/wls-topbar-stage PREFIX=/usr install
           test -x /tmp/wls-topbar-stage/usr/bin/wls-topbar
           test -f /tmp/wls-topbar-stage/usr/share/man/man1/wls-topbar.1
           test -f /tmp/wls-topbar-stage/usr/lib/systemd/user/wls-topbar.service
           test -f /tmp/wls-topbar-stage/usr/share/wls-topbar/config.conf
           test -f /tmp/wls-topbar-stage/usr/share/licenses/wls-topbar/LICENSE
+          grep -qx 'ExecStart=/usr/bin/wls-topbar' /tmp/wls-topbar-stage/usr/lib/systemd/user/wls-topbar.service
+          if command -v systemd-analyze >/dev/null 2>&1; then
+            systemd-analyze verify --man=no /tmp/wls-topbar-stage/usr/lib/systemd/user/wls-topbar.service || true
+          fi
           rm -rf /tmp/wls-topbar-stage

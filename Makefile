@@ -9,9 +9,10 @@ SRC     := src
 
 PKG_DEPS := wayland-client freetype2
 CFLAGS   ?= -O2 -g -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE
+EXTRA_CFLAGS ?=
 CFLAGS   += -std=c11 -Wall -Wextra -Wpedantic -Wno-unused-parameter \
             -D_POSIX_C_SOURCE=200809L -I$(SRC) -I$(BUILD) \
-            $(shell pkg-config --cflags $(PKG_DEPS))
+            $(shell pkg-config --cflags $(PKG_DEPS)) $(EXTRA_CFLAGS)
 LDFLAGS  ?= -Wl,-z,relro,-z,now -pie
 LDFLAGS  += $(shell pkg-config --libs $(PKG_DEPS)) -lm
 
@@ -66,8 +67,8 @@ $(BUILD)/%-protocol.o: $(BUILD)/%-protocol.c | $(BUILD)
 $(BUILD)/wls-topbar: $(APP_OBJS) $(PROTO_OBJS)
 	$(CC) $^ $(LDFLAGS) -o $@
 
-$(BUILD)/test_wls_topbar: tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wls_topbar.h | $(BUILD)
-	$(CC) $(CFLAGS) tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(shell pkg-config --libs freetype2) -lm -o $@
+$(BUILD)/test_wls_topbar: tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wl_wm.c $(BUILD)/ext-workspace-v1-protocol.o $(BUILD)/wlr-foreign-toplevel-management-unstable-v1-protocol.o $(SRC)/wls_topbar.h $(PROTO_HDRS) | $(BUILD)
+	$(CC) $(CFLAGS) -DSTB_TESTING tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wl_wm.c $(BUILD)/ext-workspace-v1-protocol.o $(BUILD)/wlr-foreign-toplevel-management-unstable-v1-protocol.o $(shell pkg-config --libs $(PKG_DEPS)) -lm -o $@
 
 test: $(BUILD)/test_wls_topbar
 	./$(BUILD)/test_wls_topbar
@@ -89,7 +90,9 @@ bench: $(BUILD)/bench
 install: all
 	install -Dm755 $(BUILD)/wls-topbar $(DESTDIR)$(PREFIX)/bin/wls-topbar
 	install -Dm644 extra/wls-topbar.1 $(DESTDIR)$(PREFIX)/share/man/man1/wls-topbar.1
-	install -Dm644 extra/wls-topbar.service $(DESTDIR)$(PREFIX)/lib/systemd/user/wls-topbar.service
+	install -dm755 $(DESTDIR)$(PREFIX)/lib/systemd/user
+	sed 's|@PREFIX@|$(PREFIX)|g' extra/wls-topbar.service > $(DESTDIR)$(PREFIX)/lib/systemd/user/wls-topbar.service
+	chmod 644 $(DESTDIR)$(PREFIX)/lib/systemd/user/wls-topbar.service
 	install -Dm644 config.conf $(DESTDIR)$(PREFIX)/share/wls-topbar/config.conf
 	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/wls-topbar/LICENSE
 

@@ -34,14 +34,16 @@ jobs:
         run: |
           set -euo pipefail
 
+          HDR_VERSION="$(awk -F'"' '/#define WLS_TOPBAR_VERSION/{print $2; exit}' src/wls_topbar.h)"
           PKGBUILD_VERSION="$(awk -F'=' '/^pkgver=/{print $2; exit}' extra/PKGBUILD)"
           SRCINFO_VERSION="$(awk -F' = ' '/^[[:space:]]*pkgver = /{print $2; exit}' extra/.SRCINFO)"
-          if [[ -z "$PKGBUILD_VERSION" || -z "$SRCINFO_VERSION" ]]; then
-            echo "Failed to parse version from extra/PKGBUILD ('$PKGBUILD_VERSION') or extra/.SRCINFO ('$SRCINFO_VERSION')" >&2
+          MAN_VERSION="$(awk -F'"' '/^\.TH WLS-TOPBAR /{print $4; exit}' extra/wls-topbar.1)"
+          if [[ -z "$HDR_VERSION" || -z "$PKGBUILD_VERSION" || -z "$SRCINFO_VERSION" || -z "$MAN_VERSION" ]]; then
+            echo "Failed to parse version metadata: HDR='$HDR_VERSION' PKGBUILD='$PKGBUILD_VERSION' SRCINFO='$SRCINFO_VERSION' MAN='$MAN_VERSION'" >&2
             exit 1
           fi
-          if [[ "$PKGBUILD_VERSION" != "$SRCINFO_VERSION" ]]; then
-            echo "Version drift: extra/PKGBUILD='$PKGBUILD_VERSION' vs extra/.SRCINFO='$SRCINFO_VERSION'" >&2
+          if [[ "$HDR_VERSION" != "$PKGBUILD_VERSION" || "$PKGBUILD_VERSION" != "$SRCINFO_VERSION" || "wls-topbar $HDR_VERSION" != "$MAN_VERSION" ]]; then
+            echo "Version drift: HDR='$HDR_VERSION' PKGBUILD='$PKGBUILD_VERSION' SRCINFO='$SRCINFO_VERSION' MAN='$MAN_VERSION'" >&2
             exit 1
           fi
 
@@ -90,6 +92,7 @@ jobs:
 
           bash -n extra/PKGBUILD
           shellcheck -s bash -e SC2034,SC2154 extra/PKGBUILD
+          shellcheck -s sh extra/status-helpers/*.sh
 
           GROFF_WARNINGS="$(groff -man -Tutf8 -ww -z extra/wls-topbar.1 2>&1)"
           if [[ -n "$GROFF_WARNINGS" ]]; then
@@ -100,12 +103,24 @@ jobs:
 
           grep -qx '\[Unit\]' extra/wls-topbar.service
           grep -qx '\[Service\]' extra/wls-topbar.service
-          grep -qx 'ExecStart=/usr/bin/wls-topbar' extra/wls-topbar.service
+          grep -qx 'ConditionEnvironment=WAYLAND_DISPLAY' extra/wls-topbar.service
+          grep -qx 'ExecStart=@PREFIX@/bin/wls-topbar' extra/wls-topbar.service
+          grep -qx 'ExecReload=/bin/kill -HUP \$MAINPID' extra/wls-topbar.service
+          grep -qx 'KillMode=process' extra/wls-topbar.service
 
-      - name: Build and run unit and soak tests
+      - name: Build, verify 2-lib ceiling, and run unit and soak tests
+        shell: bash
         run: |
-          make clean all test
-          make soak
+          set -euo pipefail
+          make clean all EXTRA_CFLAGS=-Werror
+          NON_CORE="$(readelf -d build/wls-topbar | awk '/\(NEEDED\)/{gsub(/[\[\]]/,"",$5); if ($5 != "libc.so.6" && $5 != "libm.so.6") print $5}' | wc -l)"
+          if [[ "$NON_CORE" -gt 2 ]]; then
+            echo "DT_NEEDED ceiling exceeded: $NON_CORE > 2" >&2
+            exit 1
+          fi
+          ./build/wls-topbar --check-config -c config.conf
+          make test EXTRA_CFLAGS=-Werror
+          make soak EXTRA_CFLAGS=-Werror
 
       - name: Package release artifacts
         shell: bash
@@ -124,12 +139,14 @@ jobs:
           strip --strip-unneeded "dist/${BIN_ARTIFACT}"
 
           make DESTDIR="${STAGE_DIR}" PREFIX=/usr install
+          strip --strip-unneeded "${STAGE_DIR}/usr/bin/wls-topbar"
           install -Dm644 LICENSE "${STAGE_DIR}/LICENSE"
           install -Dm644 README.md "${STAGE_DIR}/README.md"
 
           test -x "${STAGE_DIR}/usr/bin/wls-topbar"
           test -f "${STAGE_DIR}/usr/share/man/man1/wls-topbar.1"
           test -f "${STAGE_DIR}/usr/lib/systemd/user/wls-topbar.service"
+          grep -qx 'ExecStart=/usr/bin/wls-topbar' "${STAGE_DIR}/usr/lib/systemd/user/wls-topbar.service"
           test -f "${STAGE_DIR}/usr/share/wls-topbar/config.conf"
           test -f "${STAGE_DIR}/usr/share/licenses/wls-topbar/LICENSE"
 
@@ -139,7 +156,8 @@ jobs:
             cd dist
             SRC_SHA256="$(curl -fsSL "https://github.com/${{ github.repository }}/archive/refs/tags/${TAG}.tar.gz" | sha256sum | awk '{print $1}')"
             sed "s/^sha256sums=('SKIP')/sha256sums=('${SRC_SHA256}')/" ../extra/PKGBUILD > PKGBUILD
-            sha256sum "${BIN_ARTIFACT}" "${TAR_ARTIFACT}" PKGBUILD > SHA256SUMS.txt
+            sed "s/^\([[:space:]]*sha256sums = \)SKIP/\1${SRC_SHA256}/" ../extra/.SRCINFO > .SRCINFO
+            sha256sum "${BIN_ARTIFACT}" "${TAR_ARTIFACT}" PKGBUILD .SRCINFO > SHA256SUMS.txt
           )
 
           ls -lh dist/
@@ -176,4 +194,5 @@ jobs:
             "dist/wls-topbar-${TAG}-linux-x86_64" \
             "dist/wls-topbar-${TAG}-linux-x86_64.tar.gz" \
             "dist/PKGBUILD" \
+            "dist/.SRCINFO" \
             "dist/SHA256SUMS.txt"

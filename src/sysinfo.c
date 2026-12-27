@@ -255,7 +255,10 @@ static bool read_sysfs_str(const char *dir, const char *attr, char *buf, size_t 
 static void scan_power_supply(struct stb_sysinfo *si) {
     si->bat_name[0] = '\0';
     si->mains_name[0] = '\0';
+    si->mains_count = 0;
     si->power_scanned = true;
+    uint64_t now = monotonic_ms();
+    si->last_power_scan_ms = now > 0 ? now : 1u;
 
     DIR *dir = opendir("/sys/class/power_supply");
     if (!dir) return;
@@ -268,6 +271,11 @@ static void scan_power_supply(struct stb_sysinfo *si) {
         if (!read_sysfs_str(ent->d_name, "type", type, sizeof(type))) continue;
 
         if (strcmp(type, "Mains") == 0) {
+            if (si->mains_count < STB_MAX_MAINS) {
+                snprintf(si->mains_names[si->mains_count],
+                         sizeof(si->mains_names[si->mains_count]), "%.127s", ent->d_name);
+                si->mains_count++;
+            }
             long long on = 0;
             bool is_on = (read_sysfs_ll(ent->d_name, "online", &on) && on == 1);
             if (si->mains_name[0] == '\0' || (is_on && !mains_online_found)) {
@@ -286,6 +294,22 @@ static void scan_power_supply(struct stb_sysinfo *si) {
     closedir(dir);
 }
 
+static bool probe_all_mains(struct stb_sysinfo *si, bool *any_failed) {
+    bool online = false;
+    for (int i = 0; i < si->mains_count; i++) {
+        long long on = 0;
+        if (read_sysfs_ll(si->mains_names[i], "online", &on)) {
+            if (on == 1) {
+                online = true;
+                snprintf(si->mains_name, sizeof(si->mains_name), "%.127s", si->mains_names[i]);
+            }
+        } else if (any_failed) {
+            *any_failed = true;
+        }
+    }
+    return online;
+}
+
 static void read_battery(struct stb_sysinfo *si) {
     si->has_battery = false;
     si->ac_online = false;
@@ -294,6 +318,7 @@ static void read_battery(struct stb_sysinfo *si) {
     si->bat_minutes = -1;
     si->bat_watts = 0.0;
 
+    uint64_t now = monotonic_ms();
     if (!si->power_scanned) {
         scan_power_supply(si);
     }
@@ -302,7 +327,9 @@ static void read_battery(struct stb_sysinfo *si) {
     bool have_cap = false;
     bool need_rescan = false;
 
-    if (si->mains_name[0] != '\0') {
+    if (si->mains_count > 0) {
+        si->ac_online = probe_all_mains(si, &need_rescan);
+    } else if (si->mains_name[0] != '\0') {
         long long on = 0;
         if (read_sysfs_ll(si->mains_name, "online", &on)) {
             si->ac_online = (on == 1);
@@ -315,17 +342,19 @@ static void read_battery(struct stb_sysinfo *si) {
         if (!have_cap) {
             need_rescan = true;
         }
+    } else if (si->last_power_scan_ms == 0 || now - si->last_power_scan_ms >= 14800u) {
+        /* Late-appearing or hot-plugged battery: re-scan periodically */
+        need_rescan = true;
+    }
+
+    /* Periodically rescan for dynamically created USB-C PD Mains adapters */
+    if (!need_rescan && si->last_power_scan_ms != 0 && now - si->last_power_scan_ms >= 60000u) {
+        need_rescan = true;
     }
 
     if (need_rescan) {
         scan_power_supply(si);
-        si->ac_online = false;
-        if (si->mains_name[0] != '\0') {
-            long long on = 0;
-            if (read_sysfs_ll(si->mains_name, "online", &on) && on == 1) {
-                si->ac_online = true;
-            }
-        }
+        si->ac_online = probe_all_mains(si, NULL);
         have_cap = (si->bat_name[0] != '\0') &&
                    read_sysfs_ll(si->bat_name, "capacity", &cap);
     }
@@ -340,6 +369,14 @@ static void read_battery(struct stb_sysinfo *si) {
 
     char st[32] = { 0 };
     (void)read_sysfs_str(bat_name, "status", st, sizeof(st));
+    /* If battery reports non-discharging while cached mains all report offline,
+     * rescan once to pick up a newly plugged dynamic USB-C PD Mains adapter. */
+    if (!si->ac_online && !need_rescan &&
+        (strcmp(st, "Charging") == 0 || strcmp(st, "Full") == 0 ||
+         strcmp(st, "Not charging") == 0)) {
+        scan_power_supply(si);
+        si->ac_online = probe_all_mains(si, NULL);
+    }
     if (strcmp(st, "Charging") == 0) {
         si->bat_state = STB_BAT_CHARGING;
         si->bat_charging = true;
@@ -532,18 +569,37 @@ bool stb_sysinfo_refresh_brightness(struct stb_sysinfo *si) {
     return read_brightness(si);
 }
 
+static bool ensure_fd_above_stdio(int *fd) {
+    if (!fd || *fd < 0) return false;
+    if (*fd > STDERR_FILENO) return true;
+    int nfd = fcntl(*fd, F_DUPFD_CLOEXEC, STDERR_FILENO + 1);
+    if (nfd < 0) return false;
+    close(*fd);
+    *fd = nfd;
+    return true;
+}
+
 static bool spawn_brightnessctl(struct stb_sysinfo *si, char *const argv[]) {
-    if (!si || si->bri_pid > 0) return false;
+    if (!si || si->brightnessctl_missing || si->bri_pid > 0) return false;
 
     int pfd[2];
     if (pipe(pfd) != 0) return false;
 
     (void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
     (void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+    if (!ensure_fd_above_stdio(&pfd[0]) || !ensure_fd_above_stdio(&pfd[1])) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return false;
+    }
     int fl = fcntl(pfd[0], F_GETFL, 0);
     if (fl >= 0) (void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
 
     int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (devnull >= 0 && !ensure_fd_above_stdio(&devnull)) {
+        close(devnull);
+        devnull = -1;
+    }
 
     posix_spawn_file_actions_t fa;
     if (posix_spawn_file_actions_init(&fa) != 0) {
@@ -584,6 +640,10 @@ static bool spawn_brightnessctl(struct stb_sysinfo *si, char *const argv[]) {
     if (devnull >= 0) close(devnull);
 
     if (rc != 0 || pid <= 0) {
+        if (rc == ENOENT) {
+            si->brightnessctl_missing = true;
+            stb_log(STB_LOG_WARN, "brightnessctl not found; disabling backlight scroll control");
+        }
         close(pfd[0]);
         return false;
     }
@@ -641,6 +701,13 @@ bool stb_sysinfo_poll_brightness(struct stb_sysinfo *si) {
             si->bri_pid = -1;
             si->bri_deadline_ms = 0;
 
+            if (r > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+                si->brightnessctl_missing = true;
+                si->bri_pending_delta = 0;
+                stb_log(STB_LOG_WARN, "brightnessctl exited 127; disabling backlight scroll control");
+                return false;
+            }
+
             changed = stb_sysinfo_refresh_brightness(si);
 
             if (si->bri_pending_delta != 0) {
@@ -667,7 +734,7 @@ bool stb_sysinfo_poll_brightness(struct stb_sysinfo *si) {
 }
 
 void stb_sysinfo_adjust_brightness(struct stb_sysinfo *si, int delta_pct) {
-    if (!si || delta_pct == 0) return;
+    if (!si || si->brightnessctl_missing || delta_pct == 0) return;
     if (si->bri_pid > 0) {
         si->bri_pending_delta += delta_pct;
         if (si->bri_pending_delta > 50) si->bri_pending_delta = 50;
@@ -693,7 +760,13 @@ void stb_sysinfo_adjust_brightness(struct stb_sysinfo *si, int delta_pct) {
 
 static bool parse_wpctl_output(struct stb_sysinfo *si, const char *buf) {
     double v = 0.0;
-    if (sscanf(buf, "Volume: %lf", &v) != 1) return false;
+    if (!buf || sscanf(buf, "Volume: %lf", &v) != 1) {
+        bool changed = (si->has_volume || si->vol_pct != 0 || si->vol_muted);
+        si->has_volume = false;
+        si->vol_pct = 0;
+        si->vol_muted = false;
+        return changed;
+    }
     int pct = (int)(v * 100.0 + 0.5);
     if (pct < 0) pct = 0;
     if (pct > 150) pct = 150;
@@ -728,10 +801,19 @@ static bool spawn_wpctl(struct stb_sysinfo *si, char *const argv[], enum stb_vol
 
     (void)fcntl(pfd[0], F_SETFD, FD_CLOEXEC);
     (void)fcntl(pfd[1], F_SETFD, FD_CLOEXEC);
+    if (!ensure_fd_above_stdio(&pfd[0]) || !ensure_fd_above_stdio(&pfd[1])) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return false;
+    }
     int fl = fcntl(pfd[0], F_GETFL, 0);
     if (fl >= 0) (void)fcntl(pfd[0], F_SETFL, fl | O_NONBLOCK);
 
     int devnull = open("/dev/null", O_RDWR | O_CLOEXEC);
+    if (devnull >= 0 && !ensure_fd_above_stdio(&devnull)) {
+        close(devnull);
+        devnull = -1;
+    }
 
     posix_spawn_file_actions_t fa;
     if (posix_spawn_file_actions_init(&fa) != 0) {
@@ -840,9 +922,25 @@ void stb_sysinfo_sync_netlink(struct stb_sysinfo *si, bool enable) {
             close(si->netlink_fd);
             si->netlink_fd = -1;
         }
+        si->net_dirty = false;
     } else if (si->netlink_fd < 0) {
         si->netlink_fd = open_netlink_route_fd();
     }
+}
+
+static bool rescan_net_and_diff(struct stb_sysinfo *si, uint64_t now_ms) {
+    bool prev_up = si->net_up;
+    bool prev_wifi = si->net_wifi;
+    bool prev_vpn = si->vpn_up;
+    char prev_iface[32];
+    memcpy(prev_iface, si->net_iface, sizeof(prev_iface));
+
+    read_net(si);
+    si->last_net_ms = now_ms ? now_ms : 1u;
+    si->net_dirty = false;
+
+    return prev_up != si->net_up || prev_wifi != si->net_wifi ||
+           prev_vpn != si->vpn_up || strcmp(prev_iface, si->net_iface) != 0;
 }
 
 bool stb_sysinfo_poll_netlink(struct stb_sysinfo *si) {
@@ -869,21 +967,49 @@ bool stb_sysinfo_poll_netlink(struct stb_sysinfo *si) {
     if (!got_msg) return false;
 
     uint64_t now_ms = monotonic_ms();
-    if (si->last_net_ms != 0 && now_ms - si->last_net_ms < 100u) {
+    if (si->last_net_ms != 0 && now_ms >= si->last_net_ms && now_ms - si->last_net_ms < 100u) {
+        si->net_dirty = true;
         return false;
     }
 
-    bool prev_up = si->net_up;
-    bool prev_wifi = si->net_wifi;
-    bool prev_vpn = si->vpn_up;
-    char prev_iface[32];
-    memcpy(prev_iface, si->net_iface, sizeof(prev_iface));
+    return rescan_net_and_diff(si, now_ms);
+}
 
-    read_net(si);
-    si->last_net_ms = now_ms ? now_ms : 1u;
+bool stb_sysinfo_flush_netlink(struct stb_sysinfo *si) {
+    if (!si || !si->net_dirty) return false;
+    uint64_t now_ms = monotonic_ms();
+    if (si->last_net_ms != 0 && now_ms >= si->last_net_ms && now_ms - si->last_net_ms < 100u) {
+        return false;
+    }
+    return rescan_net_and_diff(si, now_ms);
+}
 
-    return prev_up != si->net_up || prev_wifi != si->net_wifi ||
-           prev_vpn != si->vpn_up || strcmp(prev_iface, si->net_iface) != 0;
+int stb_sysinfo_next_timeout_ms(const struct stb_sysinfo *si) {
+    if (!si) return -1;
+    int best = -1;
+    uint64_t now = monotonic_ms();
+
+    if (si->net_dirty) {
+        int rem = 0;
+        if (si->last_net_ms != 0 && now >= si->last_net_ms) {
+            uint64_t elapsed = now - si->last_net_ms;
+            rem = (elapsed >= 100u) ? 0 : (int)(100u - elapsed);
+        } else if (si->last_net_ms != 0) {
+            rem = 100;
+        }
+        best = rem;
+    }
+    if (si->vol_pid > 0 && si->vol_deadline_ms > 0) {
+        uint64_t rem_u = (si->vol_deadline_ms > now) ? (si->vol_deadline_ms - now) : 0u;
+        int rem = rem_u > (uint64_t)INT_MAX ? INT_MAX : (int)rem_u;
+        if (best < 0 || rem < best) best = rem;
+    }
+    if (si->bri_pid > 0 && si->bri_deadline_ms > 0) {
+        uint64_t rem_u = (si->bri_deadline_ms > now) ? (si->bri_deadline_ms - now) : 0u;
+        int rem = rem_u > (uint64_t)INT_MAX ? INT_MAX : (int)rem_u;
+        if (best < 0 || rem < best) best = rem;
+    }
+    return best;
 }
 
 void stb_sysinfo_init_cfg(struct stb_sysinfo *si, const struct stb_config *cfg) {
@@ -912,7 +1038,7 @@ void stb_sysinfo_destroy(struct stb_sysinfo *si) {
     }
     if (si->vol_pid > 0) {
         (void)kill(si->vol_pid, SIGKILL);
-        (void)waitpid(si->vol_pid, NULL, WNOHANG);
+        while (waitpid(si->vol_pid, NULL, 0) < 0 && errno == EINTR) {}
         si->vol_pid = -1;
     }
     si->vol_op = STB_VOL_IDLE;
@@ -922,7 +1048,7 @@ void stb_sysinfo_destroy(struct stb_sysinfo *si) {
     }
     if (si->bri_pid > 0) {
         (void)kill(si->bri_pid, SIGKILL);
-        (void)waitpid(si->bri_pid, NULL, WNOHANG);
+        while (waitpid(si->bri_pid, NULL, 0) < 0 && errno == EINTR) {}
         si->bri_pid = -1;
     }
     if (si->netlink_fd >= 0) {
@@ -984,19 +1110,26 @@ bool stb_sysinfo_poll_volume(struct stb_sysinfo *si) {
             si->vol_deadline_ms = 0;
 
             if (r > 0 && WIFEXITED(status) && WEXITSTATUS(status) == 127) {
+                bool had = si->has_volume || si->has_mic;
                 si->wpctl_missing = true;
+                si->has_volume = false;
+                si->vol_pct = 0;
+                si->vol_muted = false;
+                si->has_mic = false;
+                si->mic_muted = false;
                 si->vol_refresh_pending = false;
                 si->vol_pending_delta = 0;
                 si->vol_pending_mute = false;
                 si->mic_probe_pending = false;
                 si->mic_pending_mute = false;
-                return false;
+                return had;
             }
 
-            if (finished_op == STB_VOL_GET && si->vol_buf_len > 0) {
-                changed = parse_wpctl_output(si, si->vol_buf);
+            bool exit_err = (r > 0 && (!WIFEXITED(status) || WEXITSTATUS(status) != 0));
+            if (finished_op == STB_VOL_GET) {
+                changed = parse_wpctl_output(si, (!exit_err && si->vol_buf_len > 0) ? si->vol_buf : NULL);
             } else if (finished_op == STB_VOL_GET_MIC) {
-                changed = parse_wpctl_mic_output(si, si->vol_buf_len > 0 ? si->vol_buf : NULL);
+                changed = parse_wpctl_mic_output(si, (!exit_err && si->vol_buf_len > 0) ? si->vol_buf : NULL);
             }
 
             if (si->vol_pending_mute) {
@@ -1070,6 +1203,7 @@ void stb_sysinfo_update(struct stb_sysinfo *si, const struct stb_config *cfg,
             (si->netlink_fd < 0 && now - si->last_net_ms >= 4800u)) {
             read_net(si);
             si->last_net_ms = now > 0 ? now : 1u;
+            si->net_dirty = false;
         }
     }
     if (show_bat) {
@@ -1173,7 +1307,14 @@ bool stb_read_status_file(const char *path, char *out, size_t cap) {
                             len = i;
                         }
                     }
-                    next[len] = '\0';
+                    /* Strip ASCII control chars (0x00-0x1F, 0x7F) for defense-in-depth */
+                    size_t dst = 0;
+                    for (size_t i = 0; i < len; i++) {
+                        unsigned char c = (unsigned char)next[i];
+                        if (c < 0x20u || c == 0x7Fu) continue;
+                        next[dst++] = (char)c;
+                    }
+                    next[dst] = '\0';
                 }
             }
             close(fd);

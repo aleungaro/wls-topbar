@@ -21,12 +21,13 @@ static void write_tmp_file(const char *path, const char *content) {
 
 static void soak_config_reloads(void) {
     pid_t pid = getpid();
-    char p_valid1[128], p_valid2[128], p_inv1[128], p_inv2[128], p_inv3[128];
+    char p_valid1[128], p_valid2[128], p_inv1[128], p_inv2[128], p_inv3[128], p_missing[128];
     snprintf(p_valid1, sizeof(p_valid1), "/tmp/wls_topbar_soak_v1_%ld.conf", (long)pid);
     snprintf(p_valid2, sizeof(p_valid2), "/tmp/wls_topbar_soak_v2_%ld.conf", (long)pid);
     snprintf(p_inv1, sizeof(p_inv1), "/tmp/wls_topbar_soak_i1_%ld.conf", (long)pid);
     snprintf(p_inv2, sizeof(p_inv2), "/tmp/wls_topbar_soak_i2_%ld.conf", (long)pid);
     snprintf(p_inv3, sizeof(p_inv3), "/tmp/wls_topbar_soak_i3_%ld.conf", (long)pid);
+    snprintf(p_missing, sizeof(p_missing), "/tmp/wls_topbar_does_not_exist_soak_%ld.conf", (long)pid);
 
     write_tmp_file(p_valid1,
         "# Full config with hex colors, output, and all on_click_* hooks\n"
@@ -122,7 +123,7 @@ static void soak_config_reloads(void) {
         assert(cfg.on_click_wifi && strcmp(cfg.on_click_wifi, "nm-connection-editor") == 0);
 
         /* Non-existent file */
-        assert(!stb_config_load_file(&cfg, "/tmp/wls_topbar_does_not_exist_soak.conf"));
+        assert(!stb_config_load_file(&cfg, p_missing));
         assert(cfg.height == 36);
 
         /* Reload clearing hooks & output = auto */

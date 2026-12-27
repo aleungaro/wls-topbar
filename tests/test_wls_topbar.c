@@ -1,14 +1,33 @@
+#define _POSIX_C_SOURCE 200809L
 #include "wls_topbar.h"
+#include "ext-workspace-v1-client-protocol.h"
 
 #include <assert.h>
 #include <limits.h>
 #include <math.h>
+#include <poll.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
+
+static char g_tmp_dir[128];
+
+static void make_tmp_path(char *buf, size_t cap, const char *name) {
+    int n = snprintf(buf, cap, "%s/%s", g_tmp_dir, name);
+    assert(n > 0 && (size_t)n < cap);
+}
+
+static void write_file_str(const char *path, const char *content) {
+    FILE *f = fopen(path, "w");
+    assert(f != NULL);
+    size_t len = strlen(content);
+    assert(fwrite(content, 1, len, f) == len);
+    fclose(f);
+}
 
 static void test_config_parser(void) {
     struct stb_config cfg;
@@ -16,13 +35,21 @@ static void test_config_parser(void) {
     assert(stb_config_load_file(&cfg, "config.conf"));
     assert(cfg.height == 30);
     assert(cfg.font_size == 13);
-    assert(cfg.bg_color.r == 0x12 && cfg.bg_color.a == 0xE8);
+    assert(cfg.bg_color.r == 0x14 && cfg.bg_color.g == 0x17 &&
+           cfg.bg_color.b == 0x1E && cfg.bg_color.a == 0xE8);
+    assert(cfg.border_color.r == 0x2C && cfg.border_color.g == 0x34 &&
+           cfg.border_color.b == 0x44 && cfg.border_color.a == 0xFF);
+    assert(cfg.fg_color.r == 0xDC && cfg.fg_color.g == 0xE3 &&
+           cfg.fg_color.b == 0xF0 && cfg.fg_color.a == 0xFF);
+    assert(cfg.muted_color.r == 0x7A && cfg.muted_color.g == 0x85 &&
+           cfg.muted_color.b == 0x99 && cfg.muted_color.a == 0xFF);
     assert(cfg.accent_color.r == 0x7F && cfg.accent_color.g == 0xC8);
     assert(cfg.show_title && cfg.show_workspaces && cfg.show_cpu && cfg.show_ram);
     assert(cfg.show_brightness);
     assert(cfg.show_mic);
     assert(cfg.use_ipc);
     assert(!cfg.show_kb_layout);
+    assert(!cfg.show_output);
     assert(cfg.output == NULL);
     assert(cfg.status_file == NULL);
     assert(cfg.on_click_wifi == NULL && cfg.on_click_cpu == NULL &&
@@ -32,7 +59,8 @@ static void test_config_parser(void) {
            cfg.on_click_status == NULL);
 
     /* v0.3.0..v0.8.0: show_kb_layout, show_brightness, show_mic, status_file, output & on_click_* hooks */
-    const char *v04 = "/tmp/wls_topbar_v04.conf";
+    char v04[256];
+    make_tmp_path(v04, sizeof(v04), "v04.conf");
     FILE *fv = fopen(v04, "w");
     assert(fv);
     fprintf(fv,
@@ -41,7 +69,7 @@ static void test_config_parser(void) {
             "show_brightness = false\n"
             "show_mic = false\n"
             "output = DP-1\n"
-            "status_file = /tmp/wls_status.txt\n"
+            "status_file = %s/status.txt\n"
             "on_click_wifi = nm-connection-editor\n"
             "on_click_cpu = foot -e btop\n"
             "on_click_ram = foot -e htop\n"
@@ -50,7 +78,7 @@ static void test_config_parser(void) {
             "on_click_volume = pavucontrol\n"
             "on_click_brightness = brightnessctl set 50%%\n"
             "on_click_kb_layout = wls-wm-msg action switch-kb-layout\n"
-            "on_click_status = notify-send status\n");
+            "on_click_status = notify-send status\n", g_tmp_dir);
     fclose(fv);
     assert(stb_config_load_file(&cfg, v04));
     assert(!cfg.use_ipc);
@@ -58,7 +86,9 @@ static void test_config_parser(void) {
     assert(!cfg.show_brightness);
     assert(!cfg.show_mic);
     assert(cfg.output && strcmp(cfg.output, "DP-1") == 0);
-    assert(cfg.status_file && strcmp(cfg.status_file, "/tmp/wls_status.txt") == 0);
+    char expected_status[256];
+    make_tmp_path(expected_status, sizeof(expected_status), "status.txt");
+    assert(cfg.status_file && strcmp(cfg.status_file, expected_status) == 0);
     assert(cfg.on_click_wifi && strcmp(cfg.on_click_wifi, "nm-connection-editor") == 0);
     assert(cfg.on_click_cpu && strcmp(cfg.on_click_cpu, "foot -e btop") == 0);
     assert(cfg.on_click_ram && strcmp(cfg.on_click_ram, "foot -e htop") == 0);
@@ -71,7 +101,8 @@ static void test_config_parser(void) {
     unlink(v04);
 
     /* output = auto clears target output cleanly */
-    const char *v04_auto = "/tmp/wls_topbar_v04_auto.conf";
+    char v04_auto[256];
+    make_tmp_path(v04_auto, sizeof(v04_auto), "v04_auto.conf");
     FILE *fa = fopen(v04_auto, "w");
     assert(fa);
     fprintf(fa, "output = auto\n");
@@ -93,26 +124,85 @@ static void test_config_parser(void) {
            cfg.on_click_brightness == NULL && cfg.on_click_kb_layout == NULL &&
            cfg.on_click_status == NULL);
 
-    const char *bad = "/tmp/wls_topbar_bad.conf";
+    char bad[256];
+    make_tmp_path(bad, sizeof(bad), "bad.conf");
     FILE *f = fopen(bad, "w");
     assert(f);
     fprintf(f, "height = 5\n");
     fclose(f);
     assert(!stb_config_load_file(&cfg, bad));
     assert(cfg.height == 30); /* Transactional rollback preserved previous config */
+
+    /* strtol rejects trailing garbage & non-numeric integers */
+    write_file_str(bad, "height = 30px\n");
+    assert(!stb_config_load_file(&cfg, bad));
+    assert(cfg.height == 30);
+
+    write_file_str(bad, "font_size = 99\n");
+    assert(!stb_config_load_file(&cfg, bad));
+    assert(cfg.font_size == 13);
+
+    write_file_str(bad, "cpu_interval = abc\n");
+    assert(!stb_config_load_file(&cfg, bad));
+    assert(cfg.cpu_interval == 5);
+
+    write_file_str(bad, "bg_color = #GGGGGG\n");
+    assert(!stb_config_load_file(&cfg, bad));
+
+    write_file_str(bad, "missing_equals_line\n");
+    assert(!stb_config_load_file(&cfg, bad));
+
+    write_file_str(bad, "unknown_option = 123\n");
+    assert(!stb_config_load_file(&cfg, bad));
+
+    /* Overlong line (>511 bytes) rejected transactionally instead of splitting comments */
+    {
+        char big_line[600];
+        big_line[0] = '#';
+        memset(big_line + 1, 'A', sizeof(big_line) - 2);
+        big_line[sizeof(big_line) - 1] = '\0';
+        write_file_str(bad, big_line);
+        assert(!stb_config_load_file(&cfg, bad));
+    }
+
+    /* Unified booleans: on/off/yes/no/true/false/1/0 (case-insensitive) + show_output */
+    write_file_str(bad,
+            "show_title = ON\n"
+            "show_cpu = Off\n"
+            "show_ram = YES\n"
+            "show_net = No\n"
+            "show_output = on\n"
+            "ipc = 0\n");
+    assert(stb_config_load_file(&cfg, bad));
+    assert(cfg.show_title && !cfg.show_cpu && cfg.show_ram && !cfg.show_net);
+    assert(cfg.show_output && !cfg.use_ipc);
+
+    /* Invalid boolean rejected transactionally */
+    write_file_str(bad, "show_output = maybe\n");
+    assert(!stb_config_load_file(&cfg, bad));
+    assert(cfg.show_output);
     unlink(bad);
 
+    /* WLS_TOPBAR_LOG level parsing */
+    setenv("WLS_TOPBAR_LOG", "error", 1);
+    stb_log_init();
+    assert(stb_log_get_level() == STB_LOG_ERROR);
+    setenv("WLS_TOPBAR_LOG", "WARN", 1);
+    stb_log_init();
+    assert(stb_log_get_level() == STB_LOG_WARN);
+    setenv("WLS_TOPBAR_LOG", "debug", 1);
+    stb_log_init();
+    assert(stb_log_get_level() == STB_LOG_DEBUG);
+    unsetenv("WLS_TOPBAR_LOG");
+    stb_log_init();
+    assert(stb_log_get_level() == STB_LOG_INFO);
+
     /* v0.5.0: $WLS_TOPBAR_CONFIG takes precedence over $SCROLLTB_CONFIG fallback */
-    const char *env_new = "/tmp/wls_topbar_env_new.conf";
-    const char *env_old = "/tmp/wls_topbar_env_old.conf";
-    FILE *fn = fopen(env_new, "w");
-    assert(fn);
-    fprintf(fn, "height = 34\n");
-    fclose(fn);
-    FILE *fo = fopen(env_old, "w");
-    assert(fo);
-    fprintf(fo, "height = 38\n");
-    fclose(fo);
+    char env_new[256], env_old[256];
+    make_tmp_path(env_new, sizeof(env_new), "env_new.conf");
+    make_tmp_path(env_old, sizeof(env_old), "env_old.conf");
+    write_file_str(env_new, "height = 34\n");
+    write_file_str(env_old, "height = 38\n");
 
     setenv("SCROLLTB_CONFIG", env_old, 1);
     unsetenv("WLS_TOPBAR_CONFIG");
@@ -146,7 +236,9 @@ static void test_ipc_json_parser(void) {
     struct stb_wm_state st;
     memset(&st, 0, sizeof(st));
     assert(stb_ipc_parse_state_json(sample, &st));
-    assert(st.connected && st.overview && !st.fullscreen);
+    assert(st.connected && st.overview && !st.fullscreen && !st.locked);
+    assert(st.has_output_info && st.output_width == 3840 && st.output_height == 2160 &&
+           st.output_scale_100 == 150 && st.output_hz == 120);
     assert(st.workspace_index == 1 && st.workspace_count == 3);
     assert(st.has_focused);
     assert(strcmp(st.focused_app, "org.mozilla.firefox") == 0);
@@ -232,7 +324,27 @@ static void test_ipc_json_parser(void) {
     assert(!st.has_urgent);
     assert(st.ws_len == 1);
 
-    printf("[PASS] wls-topbar NDJSON IPC state parser, kb_layout, urgent & unescaping\n");
+    /* Wave 1: locked, output.name, and top-level output_name/scale fallbacks */
+    const char *out_obj =
+        "{\"type\":\"state\",\"locked\":true,"
+        "\"output\":{\"name\":\"DP-2\",\"width\":2560,\"height\":1440,\"scale\":1.25,\"hz\":144,\"drm\":true},"
+        "\"output_name\":\"DP-2\",\"scale\":1.25,"
+        "\"workspace_index\":0,\"workspace_count\":1,"
+        "\"workspaces\":[{\"index\":0,\"active\":true,\"columns\":1,\"focused_column\":0}]}";
+    assert(stb_ipc_parse_state_json(out_obj, &st));
+    assert(st.locked && st.has_output_info);
+    assert(strcmp(st.output_name, "DP-2") == 0);
+    assert(st.output_width == 2560 && st.output_height == 1440 && st.output_scale_100 == 125 && st.output_hz == 144);
+
+    const char *out_top =
+        "{\"type\":\"state\",\"locked\":false,\"output_name\":\"eDP-1\",\"scale\":2.0,"
+        "\"workspace_index\":0,\"workspace_count\":1,"
+        "\"workspaces\":[{\"index\":0,\"active\":true,\"columns\":1,\"focused_column\":0}]}";
+    assert(stb_ipc_parse_state_json(out_top, &st));
+    assert(!st.locked && st.has_output_info);
+    assert(strcmp(st.output_name, "eDP-1") == 0 && st.output_scale_100 == 200);
+
+    printf("[PASS] wls-topbar NDJSON IPC state parser, kb_layout, urgent, output/scale & unescaping\n");
 }
 
 static void test_sysinfo_probes(void) {
@@ -417,7 +529,8 @@ static void test_clock_and_status_file(void) {
     assert(strcmp(out, "%a %b %e  %H:%M:%S") == 0);
 
     /* v0.8.0: status_file first-line reading, \r\n strip, 64-byte cap & UTF-8 safety */
-    const char *st_path = "/tmp/wls_topbar_status_test.txt";
+    char st_path[256];
+    make_tmp_path(st_path, sizeof(st_path), "status_test.txt");
     char st_buf[65] = { 0 };
 
     FILE *f = fopen(st_path, "w");
@@ -428,6 +541,11 @@ static void test_clock_and_status_file(void) {
     assert(strcmp(st_buf, "Focus 25m") == 0);
     /* Re-reading identical content returns false */
     assert(!stb_read_status_file(st_path, st_buf, sizeof(st_buf)));
+
+    /* ASCII control chars (\x1b, \x07, \t, \x7f) stripped cleanly for defense-in-depth */
+    write_file_str(st_path, "A\x1b" "[31mB\x07\tC\x7f" "D\n");
+    assert(stb_read_status_file(st_path, st_buf, sizeof(st_buf)));
+    assert(strcmp(st_buf, "A[31mBCD") == 0);
 
     /* 62 ASCII chars + 3-byte UTF-8 Euro sign (0xE2 0x82 0xAC) -> split at byte 64 must trim back to 62 */
     f = fopen(st_path, "wb");
@@ -541,7 +659,8 @@ static void test_ipc_socketpair_and_security(void) {
     assert(!ipc.state.connected && !ipc.state.has_focused && ipc.state.focused_title[0] == '\0');
 
     /* 2. FIFO config rejection (non-blocking, no hang) & symlink status_file rejection */
-    const char *fifo_p = "/tmp/wls_topbar_test_fifo.conf";
+    char fifo_p[256];
+    make_tmp_path(fifo_p, sizeof(fifo_p), "test_fifo.conf");
     unlink(fifo_p);
     assert(mkfifo(fifo_p, 0600) == 0);
     struct stb_config cfg;
@@ -550,8 +669,9 @@ static void test_ipc_socketpair_and_security(void) {
     stb_config_free(&cfg);
     unlink(fifo_p);
 
-    const char *target_p = "/tmp/wls_topbar_status_tgt.txt";
-    const char *link_p = "/tmp/wls_topbar_status_lnk.txt";
+    char target_p[256], link_p[256];
+    make_tmp_path(target_p, sizeof(target_p), "status_tgt.txt");
+    make_tmp_path(link_p, sizeof(link_p), "status_lnk.txt");
     unlink(link_p);
     unlink(target_p);
     FILE *tf = fopen(target_p, "w");
@@ -636,7 +756,522 @@ static void test_ipc_socketpair_and_security(void) {
     printf("[PASS] wls-topbar socketpair IPC, AF_NETLINK, dirty-strip & FIFO/symlink security tests\n");
 }
 
+static void test_wave1_resilience_and_narrow_layout(void) {
+    /* 1. Stale .sock skipping in scan_socket_dir(): dead socket must not shadow a live one */
+    char dir_tmpl[] = "/tmp/wls_topbar_socktest_XXXXXX";
+    char *sdir = mkdtemp(dir_tmpl);
+    assert(sdir != NULL);
+
+    char stale_sock[96], live_sock[96];
+    snprintf(stale_sock, sizeof(stale_sock), "%s/wls-wm-aaa-stale.sock", sdir);
+    snprintf(live_sock, sizeof(live_sock), "%s/wls-wm-zzz-live.sock", sdir);
+
+    int s_dead = socket(AF_UNIX, SOCK_STREAM, 0);
+    assert(s_dead >= 0);
+    struct sockaddr_un ua;
+    memset(&ua, 0, sizeof(ua));
+    ua.sun_family = AF_UNIX;
+    assert(strlen(stale_sock) < sizeof(ua.sun_path));
+    memcpy(ua.sun_path, stale_sock, strlen(stale_sock) + 1);
+    assert(bind(s_dead, (struct sockaddr *)&ua, sizeof(ua)) == 0);
+    close(s_dead); /* Unlistening stale socket file left on disk */
+
+    int s_live = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    assert(s_live >= 0);
+    memset(&ua, 0, sizeof(ua));
+    ua.sun_family = AF_UNIX;
+    assert(strlen(live_sock) < sizeof(ua.sun_path));
+    memcpy(ua.sun_path, live_sock, strlen(live_sock) + 1);
+    assert(bind(s_live, (struct sockaddr *)&ua, sizeof(ua)) == 0);
+    assert(listen(s_live, 4) == 0);
+
+    const char *old_xdg = getenv("XDG_RUNTIME_DIR");
+    char saved_xdg[256] = { 0 };
+    if (old_xdg) snprintf(saved_xdg, sizeof(saved_xdg), "%s", old_xdg);
+    setenv("XDG_RUNTIME_DIR", sdir, 1);
+    unsetenv("WLS_WM_SOCKET");
+    unsetenv("SCROLLWM_SOCKET");
+    unsetenv("WAYLAND_DISPLAY");
+
+    struct stb_ipc ipc;
+    stb_ipc_init(&ipc);
+    assert(stb_ipc_connect(&ipc, NULL));
+    assert(strcmp(ipc.sock_path, live_sock) == 0);
+    stb_ipc_disconnect(&ipc);
+
+    if (saved_xdg[0] != '\0') setenv("XDG_RUNTIME_DIR", saved_xdg, 1);
+    else unsetenv("XDG_RUNTIME_DIR");
+    close(s_live);
+    unlink(stale_sock);
+    unlink(live_sock);
+    rmdir(sdir);
+
+    /* 2. IPC poll_read 64-line cap + stb_ipc_has_pending() drain */
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds) == 0);
+    stb_ipc_init(&ipc);
+    ipc.fd = fds[0];
+    ipc.state.connected = true;
+    for (int i = 0; i < 80; i++) {
+        char line[96];
+        int ln = snprintf(line, sizeof(line),
+                          "{\"type\":\"state\",\"workspace_index\":%d,\"workspace_count\":80}\n", i);
+        assert(ln > 0 && write(fds[1], line, (size_t)ln) == ln);
+    }
+    assert(stb_ipc_poll_read(&ipc));
+    assert(ipc.state.workspace_index == 63);
+    assert(stb_ipc_has_pending(&ipc));
+    assert(stb_ipc_poll_read(&ipc));
+    assert(ipc.state.workspace_index == 79);
+    assert(!stb_ipc_has_pending(&ipc));
+    stb_ipc_disconnect(&ipc);
+    close(fds[1]);
+
+    /* 3. Trailing-edge AF_NETLINK net_dirty & bounded timeout (<= 100ms, -1 when clean) */
+    struct stb_sysinfo nsi;
+    memset(&nsi, 0, sizeof(nsi));
+    nsi.vol_fd = -1; nsi.vol_pid = -1;
+    nsi.bri_fd = -1; nsi.bri_pid = -1;
+    nsi.netlink_fd = -1;
+    assert(stb_sysinfo_next_timeout_ms(&nsi) == -1);
+    nsi.net_dirty = true;
+    nsi.last_net_ms = stb_monotonic_ms();
+    int t_ms = stb_sysinfo_next_timeout_ms(&nsi);
+    assert(t_ms >= 0 && t_ms <= 100);
+    nsi.last_net_ms = (nsi.last_net_ms > 200u) ? (nsi.last_net_ms - 200u) : 1u;
+    assert(stb_sysinfo_next_timeout_ms(&nsi) == 0);
+    (void)stb_sysinfo_flush_netlink(&nsi);
+    assert(!nsi.net_dirty);
+    assert(stb_sysinfo_next_timeout_ms(&nsi) == -1);
+
+    /* 4. Narrow-bar badge priority (PiP + status_file prioritized over RAM/CPU) & standalone hitbox suppression */
+    struct stb_config cfg;
+    stb_config_init_defaults(&cfg);
+    cfg.show_output = true;
+    cfg.show_kb_layout = true;
+    cfg.on_click_status = strdup("notify-send ok");
+    struct stb_renderer *r = stb_renderer_create(&cfg);
+    assert(r != NULL);
+
+    const int nw = 640, nh = 30;
+    uint32_t *px = calloc((size_t)nw * (size_t)nh, sizeof(uint32_t));
+    assert(px != NULL);
+
+    struct stb_wm_state wm;
+    memset(&wm, 0, sizeof(wm));
+    wm.connected = true;
+    wm.has_focused = true;
+    wm.focused_sticky = true; /* PiP badge */
+    wm.has_output_info = true;
+    snprintf(wm.output_name, sizeof(wm.output_name), "DP-1");
+    wm.output_scale_100 = 150;
+    snprintf(wm.focused_app, sizeof(wm.focused_app), "firefox");
+    snprintf(wm.kb_layout, sizeof(wm.kb_layout), "us");
+    wm.ws_len = 2;
+    wm.workspaces[0].index = 0; wm.workspaces[0].active = true; wm.workspaces[0].columns = 1;
+    wm.workspaces[1].index = 1; wm.workspaces[1].active = false; wm.workspaces[1].columns = 1;
+
+    struct stb_sysinfo rsi;
+    memset(&rsi, 0, sizeof(rsi));
+    rsi.cpu_pct = 42; rsi.cpu_tier = 1;
+    rsi.ram_total_gb = 32.0; rsi.ram_used_gb = 12.4;
+    rsi.net_up = true; rsi.net_wifi = true; rsi.vpn_up = true;
+    rsi.has_battery = true; rsi.bat_pct = 75; rsi.bat_minutes = 180; rsi.bat_watts = 14.0;
+    rsi.has_volume = true; rsi.vol_pct = 80;
+    rsi.has_brightness = true; rsi.brightness_pct = 70;
+    snprintf(rsi.status_text, sizeof(rsi.status_text), "Focus 25m");
+
+    struct stb_hitbox hits[STB_MAX_HITBOXES];
+    int hcnt = 0;
+    stb_renderer_draw(r, px, nw, nh, 1.0, &cfg, &wm, &rsi, "Sat Dec 27  12:00",
+                      true, true, -1, hits, &hcnt);
+    bool saw_status = false;
+    bool saw_brand = false;
+    bool saw_title = false;
+    for (int i = 0; i < hcnt; i++) {
+        if (hits[i].kind == STB_HIT_STATUS) saw_status = true;
+        if (hits[i].kind == STB_HIT_BRAND) saw_brand = true;
+        if (hits[i].kind == STB_HIT_TITLE) saw_title = true;
+    }
+    assert(saw_status); /* Status pill prioritized ahead of low-priority telemetry on 640px */
+    assert(saw_brand && saw_title);
+
+    /* Standalone mode (ext-workspace/foreign-toplevel without IPC) suppresses dead BRAND/TITLE hitboxes */
+    wm.standalone = true;
+    hcnt = 0;
+    stb_renderer_draw(r, px, nw, nh, 1.0, &cfg, &wm, &rsi, "12:00",
+                      false, false, -1, hits, &hcnt);
+    bool saw_ws = false;
+    saw_brand = false;
+    saw_title = false;
+    for (int i = 0; i < hcnt; i++) {
+        if (hits[i].kind == STB_HIT_WORKSPACE) saw_ws = true;
+        if (hits[i].kind == STB_HIT_BRAND) saw_brand = true;
+        if (hits[i].kind == STB_HIT_TITLE) saw_title = true;
+    }
+    assert(saw_ws);
+    assert(!saw_brand && !saw_title);
+
+    free(px);
+    stb_renderer_destroy(r);
+    stb_config_free(&cfg);
+
+    printf("[PASS] wls-topbar Wave 1 stale-socket skip, IPC 64-line cap, net_dirty, narrow priority & standalone hitboxes\n");
+}
+
+static int g_wl_wm_changes = 0;
+
+static void on_test_wl_wm_change(void *userdata) {
+    (void)userdata;
+    g_wl_wm_changes++;
+}
+
+static void test_wl_wm_standalone_state(void) {
+    g_wl_wm_changes = 0;
+    struct stb_wl_wm *wm = stb_wl_wm_create(on_test_wl_wm_change, NULL);
+    assert(wm != NULL);
+
+    /* Bounds & NULL safety before any manager is bound */
+    assert(!stb_wl_wm_activate_workspace(NULL, 0));
+    assert(!stb_wl_wm_activate_workspace(wm, -1));
+    assert(!stb_wl_wm_activate_workspace(wm, 0));
+
+    /* Numeric name sorting, HIDDEN filtering, active/urgent tracking, control-char sanitization */
+    stb_wl_wm_test_set_ws(wm, 0, "3", EXT_WORKSPACE_HANDLE_V1_STATE_URGENT, false, 0);
+    stb_wl_wm_test_set_ws(wm, 1, "1", 0, false, 0);
+    stb_wl_wm_test_set_ws(wm, 2, "2", EXT_WORKSPACE_HANDLE_V1_STATE_ACTIVE, false, 0);
+    stb_wl_wm_test_set_ws(wm, 3, "99", EXT_WORKSPACE_HANDLE_V1_STATE_HIDDEN, false, 0);
+    stb_wl_wm_test_set_toplevel(wm, 0, "org.test.\x01\x1F" "App", "Hello\x07\x7F" "World", true, true, false);
+    stb_wl_wm_test_rebuild(wm);
+
+    const struct stb_wm_state *st = stb_wl_wm_state(wm);
+    assert(st != NULL && st->connected && st->standalone);
+    assert(st->ws_len == 3 && st->workspace_count == 3);
+    assert(st->workspace_index == 1); /* "2" sorted to position 1 */
+    assert(!st->workspaces[0].active && st->workspaces[1].active && !st->workspaces[2].active);
+    assert(st->workspaces[2].urgent && st->has_urgent);
+    assert(st->has_focused && st->focused_maximized && !st->fullscreen);
+    assert(strcmp(st->focused_app, "org.test.App") == 0);
+    assert(strcmp(st->focused_title, "HelloWorld") == 0);
+    assert(g_wl_wm_changes == 1);
+
+    /* Identical rebuild must not fire duplicate on_change */
+    stb_wl_wm_test_rebuild(wm);
+    assert(g_wl_wm_changes == 1);
+
+    /* Coordinate-based sorting takes precedence over numeric names */
+    stb_wl_wm_test_set_ws(wm, 0, "1", 0, true, 300);
+    stb_wl_wm_test_set_ws(wm, 1, "2", EXT_WORKSPACE_HANDLE_V1_STATE_ACTIVE, true, 100);
+    stb_wl_wm_test_set_ws(wm, 2, NULL, 0, false, 0);
+    stb_wl_wm_test_set_toplevel(wm, 0, "term", "vim", true, false, true);
+    stb_wl_wm_test_rebuild(wm);
+    assert(st->ws_len == 2);
+    assert(st->workspace_index == 0); /* coord_x 100 sorted before 300 */
+    assert(st->workspaces[0].active && !st->workspaces[1].active);
+    assert(!st->has_urgent && !st->focused_maximized && st->fullscreen);
+    assert(g_wl_wm_changes == 2);
+
+    stb_wl_wm_destroy(wm);
+    stb_wl_wm_destroy(NULL);
+    printf("[PASS] wls-topbar standalone wl_wm state tracking, sorting & control-char sanitization\n");
+}
+
+static void test_theme_include_and_multi_output(void) {
+    /* 1. Shared theme = <path> with #RRGGBB (0xE8 bg alpha, 0xFF others), #RRGGBBAA, ~/ expansion, overrides, & depth-1 error */
+    char theme_p[256], theme_aa[256], theme_nested[256], theme_bad[256], cfg_p[256];
+    make_tmp_path(theme_p, sizeof(theme_p), "theme.conf");
+    make_tmp_path(theme_aa, sizeof(theme_aa), "theme_aa.conf");
+    make_tmp_path(theme_nested, sizeof(theme_nested), "theme_nested.conf");
+    make_tmp_path(theme_bad, sizeof(theme_bad), "theme_bad.conf");
+    make_tmp_path(cfg_p, sizeof(cfg_p), "with_theme.conf");
+
+    write_file_str(theme_p,
+        "# Shared wls suite theme\n"
+        "bg = #1E222A\n"
+        "fg = #E5E9F0\n"
+        "accent = #88C0D0\n"
+        "muted = #6C7A89\n"
+        "border = #3B4252\n");
+
+    char cfg_body[512];
+    snprintf(cfg_body, sizeof(cfg_body),
+             "theme = %s\n"
+             "accent_color = #FF8800FF\n", theme_p);
+    write_file_str(cfg_p, cfg_body);
+
+    struct stb_config cfg;
+    stb_config_init_defaults(&cfg);
+    assert(stb_config_load_file(&cfg, cfg_p));
+    assert(cfg.bg_color.r == 0x1E && cfg.bg_color.g == 0x22 &&
+           cfg.bg_color.b == 0x2A && cfg.bg_color.a == 0xE8); /* Preserves E8 alpha */
+    assert(cfg.fg_color.r == 0xE5 && cfg.fg_color.g == 0xE9 &&
+           cfg.fg_color.b == 0xF0 && cfg.fg_color.a == 0xFF);
+    assert(cfg.muted_color.r == 0x6C && cfg.muted_color.g == 0x7A &&
+           cfg.muted_color.b == 0x89 && cfg.muted_color.a == 0xFF);
+    assert(cfg.border_color.r == 0x3B && cfg.border_color.g == 0x42 &&
+           cfg.border_color.b == 0x52 && cfg.border_color.a == 0xFF);
+    /* Explicit key after theme = ... overrides theme token */
+    assert(cfg.accent_color.r == 0xFF && cfg.accent_color.g == 0x88 &&
+           cfg.accent_color.b == 0x00 && cfg.accent_color.a == 0xFF);
+
+    /* Explicit #RRGGBBAA in theme file honors alpha + ~/ expansion */
+    write_file_str(theme_aa, "bg = #102030C0\nfg = #AABBCCDD\n");
+    const char *old_home = getenv("HOME");
+    char saved_home[256] = { 0 };
+    if (old_home) snprintf(saved_home, sizeof(saved_home), "%s", old_home);
+    setenv("HOME", g_tmp_dir, 1);
+    write_file_str(cfg_p, "theme = ~/theme_aa.conf\n");
+    assert(stb_config_load_file(&cfg, cfg_p));
+    assert(cfg.bg_color.r == 0x10 && cfg.bg_color.a == 0xC0);
+    assert(cfg.fg_color.r == 0xAA && cfg.fg_color.a == 0xDD);
+    if (saved_home[0] != '\0') setenv("HOME", saved_home, 1);
+    else unsetenv("HOME");
+
+    /* Nested theme include (depth > 1), invalid theme hex, and missing theme fail transactionally */
+    snprintf(cfg_body, sizeof(cfg_body), "theme = %s\n", theme_p);
+    write_file_str(theme_nested, cfg_body);
+    snprintf(cfg_body, sizeof(cfg_body), "theme = %s\n", theme_nested);
+    write_file_str(cfg_p, cfg_body);
+    assert(!stb_config_load_file(&cfg, cfg_p));
+    assert(cfg.bg_color.r == 0x10 && cfg.bg_color.a == 0xC0); /* Rollback preserved */
+
+    write_file_str(theme_bad, "bg = #NOTHEX\n");
+    snprintf(cfg_body, sizeof(cfg_body), "theme = %s\n", theme_bad);
+    write_file_str(cfg_p, cfg_body);
+    assert(!stb_config_load_file(&cfg, cfg_p));
+
+    write_file_str(cfg_p, "theme = /nonexistent/wls_theme_missing.conf\n");
+    assert(!stb_config_load_file(&cfg, cfg_p));
+
+    unlink(theme_p);
+    unlink(theme_aa);
+    unlink(theme_nested);
+    unlink(theme_bad);
+    unlink(cfg_p);
+
+    /* 2. Multi-monitor "outputs" IPC JSON parsing + per-output filtering + rendering */
+    const char *multi_json =
+        "{\"type\":\"state\",\"output\":{\"name\":\"DP-1\",\"width\":3840,\"height\":2160,\"scale\":1.50,\"hz\":120,\"drm\":true},"
+        "\"output_name\":\"DP-1\",\"scale\":1.50,\"locked\":false,"
+        "\"outputs\":["
+        "{\"name\":\"DP-1\",\"active\":true,\"active_workspace\":1,\"scale\":1.50,\"width\":3840,\"height\":2160,\"x\":0,\"y\":0},"
+        "{\"name\":\"HDMI-A-1\",\"active\":false,\"active_workspace\":0,\"scale\":1.00,\"width\":1920,\"height\":1080,\"x\":-1920,\"y\":0}],"
+        "\"workspace_index\":1,\"workspace_count\":2,"
+        "\"focused\":{\"app_id\":\"wls-term\",\"title\":\"shell\",\"floating\":false,\"sticky\":false,\"maximized\":false,\"column\":0},"
+        "\"workspaces\":["
+        "{\"index\":0,\"active\":false,\"columns\":2,\"focused_column\":0},"
+        "{\"index\":1,\"active\":true,\"columns\":1,\"focused_column\":0}]}";
+
+    struct stb_wm_state global_st;
+    memset(&global_st, 0, sizeof(global_st));
+    assert(stb_ipc_parse_state_json(multi_json, &global_st));
+    assert(global_st.output_len == 2);
+    assert(strcmp(global_st.outputs[0].name, "DP-1") == 0 && global_st.outputs[0].active &&
+           global_st.outputs[0].active_workspace == 1 && global_st.outputs[0].scale_100 == 150);
+    assert(strcmp(global_st.outputs[1].name, "HDMI-A-1") == 0 && !global_st.outputs[1].active &&
+           global_st.outputs[1].active_workspace == 0 && global_st.outputs[1].scale_100 == 100 &&
+           global_st.outputs[1].x == -1920);
+
+    struct stb_wm_state dp1_st, hdmi_st, fallback_st;
+    stb_wm_state_for_output(&global_st, "DP-1", &dp1_st);
+    assert(!dp1_st.output_unfocused);
+    assert(dp1_st.workspace_index == 1 && !dp1_st.workspaces[0].active && dp1_st.workspaces[1].active);
+    assert(strcmp(dp1_st.output_name, "DP-1") == 0 && dp1_st.output_scale_100 == 150);
+
+    stb_wm_state_for_output(&global_st, "HDMI-A-1", &hdmi_st);
+    assert(hdmi_st.output_unfocused);
+    assert(hdmi_st.workspace_index == 0 && hdmi_st.workspaces[0].active && !hdmi_st.workspaces[1].active);
+    assert(strcmp(hdmi_st.output_name, "HDMI-A-1") == 0 && hdmi_st.output_scale_100 == 100);
+
+    /* Unknown output falls back cleanly to global state */
+    stb_wm_state_for_output(&global_st, "eDP-1", &fallback_st);
+    assert(!fallback_st.output_unfocused && fallback_st.workspace_index == 1);
+
+    /* Unnamed outputs[] entries must not pollute subsequent slots or defeat memcmp dedup */
+    const char *unnamed_out_json =
+        "{\"type\":\"state\",\"outputs\":["
+        "{\"active\":true,\"active_workspace\":3,\"width\":999,\"scale\":2.0},"
+        "{\"name\":\"DP-1\",\"active\":false},"
+        "{\"active\":true,\"width\":888}],\"workspace_index\":0,\"workspace_count\":1}";
+    struct stb_wm_state clean_st;
+    memset(&clean_st, 0, sizeof(clean_st));
+    assert(stb_ipc_parse_state_json(unnamed_out_json, &clean_st));
+    assert(clean_st.output_len == 1);
+    assert(strcmp(clean_st.outputs[0].name, "DP-1") == 0);
+    assert(!clean_st.outputs[0].active && clean_st.outputs[0].active_workspace == -1 &&
+           clean_st.outputs[0].width == 0 && clean_st.outputs[0].scale_100 == 0);
+    assert(clean_st.outputs[1].width == 0 && !clean_st.outputs[1].active);
+    /* Re-parsing equivalent JSON without trailing unnamed garbage must compare equal (false) */
+    const char *clean_equiv_json =
+        "{\"type\":\"state\",\"outputs\":[{\"name\":\"DP-1\",\"active\":false}],"
+        "\"workspace_index\":0,\"workspace_count\":1}";
+    assert(!stb_ipc_parse_state_json(clean_equiv_json, &clean_st));
+
+    /* Render both focused and unfocused multi-output bars and confirm distinct visuals */
+    cfg.show_output = true;
+    struct stb_renderer *r = stb_renderer_create(&cfg);
+    assert(r != NULL);
+    const int pw = 1280, ph = 30;
+    uint32_t *px1 = calloc((size_t)pw * (size_t)ph, sizeof(uint32_t));
+    uint32_t *px2 = calloc((size_t)pw * (size_t)ph, sizeof(uint32_t));
+    assert(px1 && px2);
+    struct stb_sysinfo si;
+    memset(&si, 0, sizeof(si));
+    int hc1 = 0, hc2 = 0;
+    struct stb_hitbox h1[STB_MAX_HITBOXES], h2[STB_MAX_HITBOXES];
+    stb_renderer_draw(r, px1, pw, ph, 1.0, &cfg, &dp1_st, &si, "12:00", false, false, -1, h1, &hc1);
+    stb_renderer_draw(r, px2, pw, ph, 1.0, &cfg, &hdmi_st, &si, "12:00", false, false, -1, h2, &hc2);
+    assert(hc1 >= 4 && hc2 >= 4);
+    assert(memcmp(px1, px2, (size_t)pw * (size_t)ph * sizeof(uint32_t)) != 0);
+
+    free(px1);
+    free(px2);
+    stb_renderer_destroy(r);
+    stb_config_free(&cfg);
+    printf("[PASS] wls-topbar shared theme include, override precedence & multi-output per-output rendering\n");
+}
+
+static void wait_wpctl_done(struct stb_sysinfo *si) {
+    for (int tries = 0; tries < 50 && (si->vol_pid > 0 || si->vol_fd >= 0); tries++) {
+        if (si->vol_fd >= 0) {
+            struct pollfd p = { .fd = si->vol_fd, .events = POLLIN };
+            (void)poll(&p, 1, 50);
+        } else {
+            struct pollfd p = { .fd = -1, .events = 0 };
+            (void)poll(&p, 0, 10);
+        }
+        (void)stb_sysinfo_poll_volume(si);
+    }
+    assert(si->vol_pid <= 0 && si->vol_fd < 0);
+}
+
+static void test_ipc_edge_cases_and_async_wpctl(void) {
+    /* 1. Fragmented IPC read across multiple recv() calls */
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, fds) == 0);
+    struct stb_ipc ipc;
+    stb_ipc_init(&ipc);
+    ipc.fd = fds[0];
+    ipc.state.connected = true;
+
+    const char *p1 = "{\"type\":\"state\",\"workspace_index\":";
+    const char *p2 = "2,\"workspace_count\":4,\"focused\":{\"app_id\":\"foot\",";
+    const char *p3 = "\"title\":\"frag\"}}\n";
+    assert(write(fds[1], p1, strlen(p1)) == (ssize_t)strlen(p1));
+    assert(!stb_ipc_poll_read(&ipc));
+    assert(write(fds[1], p2, strlen(p2)) == (ssize_t)strlen(p2));
+    assert(!stb_ipc_poll_read(&ipc));
+    assert(write(fds[1], p3, strlen(p3)) == (ssize_t)strlen(p3));
+    assert(stb_ipc_poll_read(&ipc));
+    assert(ipc.state.workspace_index == 2 && strcmp(ipc.state.focused_title, "frag") == 0);
+
+    /* 2. Oversized IPC line (>8192B) triggers discard_line cleanly and recovers on next valid line */
+    char junk[9000];
+    memset(junk, 'x', sizeof(junk) - 1);
+    junk[sizeof(junk) - 1] = '\n';
+    size_t sent = 0;
+    while (sent < sizeof(junk)) {
+        ssize_t w = write(fds[1], junk + sent, sizeof(junk) - sent);
+        if (w > 0) {
+            sent += (size_t)w;
+        }
+        (void)stb_ipc_poll_read(&ipc);
+    }
+    const char *after = "{\"type\":\"state\",\"workspace_index\":3,\"workspace_count\":4}\n";
+    assert(write(fds[1], after, strlen(after)) == (ssize_t)strlen(after));
+    assert(stb_ipc_poll_read(&ipc));
+    assert(ipc.state.workspace_index == 3 && !ipc.discard_line);
+
+    /* 3. stb_ipc_send_action() disconnect detection when peer closes */
+    close(fds[1]);
+    assert(!stb_ipc_send_action(&ipc, "toggle-overview"));
+    assert(ipc.fd == -1 && !ipc.state.connected);
+
+    /* 4. Real async wpctl pipe probe + error/empty/127 clearing has_volume = false */
+    char bin_dir[200], fake_wpctl[256];
+    make_tmp_path(bin_dir, sizeof(bin_dir), "bin");
+    assert(mkdir(bin_dir, 0755) == 0);
+    int wn = snprintf(fake_wpctl, sizeof(fake_wpctl), "%s/wpctl", bin_dir);
+    assert(wn > 0 && (size_t)wn < sizeof(fake_wpctl));
+
+    const char *old_path = getenv("PATH");
+    char saved_path[2048] = { 0 };
+    if (old_path) snprintf(saved_path, sizeof(saved_path), "%s", old_path);
+    char new_path[2304];
+    snprintf(new_path, sizeof(new_path), "%s:%s", bin_dir, saved_path);
+    setenv("PATH", new_path, 1);
+
+    struct stb_sysinfo si;
+    memset(&si, 0, sizeof(si));
+    si.vol_fd = -1; si.vol_pid = -1;
+    si.bri_fd = -1; si.bri_pid = -1;
+    si.netlink_fd = -1;
+
+    /* Valid volume */
+    write_file_str(fake_wpctl, "#!/bin/sh\nprintf 'Volume: 0.65\\n'\n");
+    assert(chmod(fake_wpctl, 0755) == 0);
+    stb_sysinfo_probe_volume_async(&si);
+    wait_wpctl_done(&si);
+    assert(si.has_volume && si.vol_pct == 65 && !si.vol_muted);
+
+    /* Non-zero exit clears has_volume = false */
+    write_file_str(fake_wpctl, "#!/bin/sh\nexit 1\n");
+    assert(chmod(fake_wpctl, 0755) == 0);
+    stb_sysinfo_probe_volume_async(&si);
+    wait_wpctl_done(&si);
+    assert(!si.has_volume && si.vol_pct == 0);
+
+    /* Muted volume */
+    write_file_str(fake_wpctl, "#!/bin/sh\nprintf 'Volume: 0.40 [MUTED]\\n'\n");
+    assert(chmod(fake_wpctl, 0755) == 0);
+    stb_sysinfo_probe_volume_async(&si);
+    wait_wpctl_done(&si);
+    assert(si.has_volume && si.vol_pct == 40 && si.vol_muted);
+
+    /* Empty stdout (exit 0) clears has_volume = false */
+    write_file_str(fake_wpctl, "#!/bin/sh\nexit 0\n");
+    assert(chmod(fake_wpctl, 0755) == 0);
+    stb_sysinfo_probe_volume_async(&si);
+    wait_wpctl_done(&si);
+    assert(!si.has_volume && !si.vol_muted);
+
+    /* Exit 127 sets wpctl_missing = true */
+    write_file_str(fake_wpctl, "#!/bin/sh\nexit 127\n");
+    assert(chmod(fake_wpctl, 0755) == 0);
+    stb_sysinfo_probe_volume_async(&si);
+    wait_wpctl_done(&si);
+    assert(si.wpctl_missing && !si.has_volume);
+
+    if (saved_path[0] != '\0') setenv("PATH", saved_path, 1);
+    else unsetenv("PATH");
+    unlink(fake_wpctl);
+    rmdir(bin_dir);
+
+    /* 5. Real socketpair-fed netlink trailing-edge debounce */
+    int nl_fds[2];
+    assert(socketpair(AF_UNIX, SOCK_DGRAM | SOCK_NONBLOCK, 0, nl_fds) == 0);
+    si.netlink_fd = nl_fds[0];
+    si.last_net_ms = stb_monotonic_ms();
+    si.net_dirty = false;
+    assert(write(nl_fds[1], "x", 1) == 1);
+    assert(!stb_sysinfo_poll_netlink(&si));
+    assert(si.net_dirty);
+    int rem = stb_sysinfo_next_timeout_ms(&si);
+    assert(rem >= 0 && rem <= 100);
+    si.last_net_ms = (si.last_net_ms > 200u) ? (si.last_net_ms - 200u) : 1u;
+    (void)stb_sysinfo_flush_netlink(&si);
+    assert(!si.net_dirty);
+    assert(stb_sysinfo_next_timeout_ms(&si) == -1);
+    close(nl_fds[1]);
+    stb_sysinfo_destroy(&si);
+
+    printf("[PASS] wls-topbar fragmented/oversized IPC, send disconnect, async wpctl & netlink debounce tests\n");
+}
+
 int main(void) {
+    snprintf(g_tmp_dir, sizeof(g_tmp_dir), "/tmp/wls_topbar_test_XXXXXX");
+    assert(mkdtemp(g_tmp_dir) != NULL);
+
     test_config_parser();
     test_ipc_json_parser();
     test_sysinfo_probes();
@@ -644,6 +1279,12 @@ int main(void) {
     test_clock_and_status_file();
     test_damage_union_x();
     test_ipc_socketpair_and_security();
+    test_wave1_resilience_and_narrow_layout();
+    test_wl_wm_standalone_state();
+    test_theme_include_and_multi_output();
+    test_ipc_edge_cases_and_async_wpctl();
+
+    rmdir(g_tmp_dir);
     printf("All wls-topbar v%s tests passed!\n", WLS_TOPBAR_VERSION);
     return 0;
 }

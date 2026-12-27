@@ -1,7 +1,7 @@
 #ifndef WLS_TOPBAR_H
 #define WLS_TOPBAR_H
 
-#define WLS_TOPBAR_VERSION "0.12.1"
+#define WLS_TOPBAR_VERSION "0.13.0"
 
 #include <limits.h>
 #include <stdbool.h>
@@ -12,6 +12,23 @@
 #define STB_MAX_WORKSPACES 16
 #define STB_MAX_HITBOXES   32
 #define STB_MAX_OUTPUTS    8
+#define STB_MAX_MAINS      8
+
+/* ---------- Lightweight Zero-Dep Logging (WLS_TOPBAR_LOG) ---------- */
+
+enum stb_log_level {
+    STB_LOG_ERROR = 0,
+    STB_LOG_WARN  = 1,
+    STB_LOG_INFO  = 2,
+    STB_LOG_DEBUG = 3,
+};
+
+void stb_log_init(void);
+enum stb_log_level stb_log_get_level(void);
+#if defined(__GNUC__)
+__attribute__((format(printf, 2, 3)))
+#endif
+void stb_log(enum stb_log_level level, const char *fmt, ...);
 
 /* ---------- Color (0xAARRGGBB / Premultiplied helpers in render.c) ---------- */
 
@@ -48,6 +65,7 @@ struct stb_config {
     bool show_battery;
     bool battery_detailed;  /* Show ETA + Watts alongside % (default true) */
     bool show_kb_layout;    /* Show wls-wm kb_layout pill (default false) */
+    bool show_output;       /* Show wls-wm active output/scale pill (default false) */
     bool use_ipc;           /* Connect to wls-wm NDJSON IPC socket (default true; false = standalone) */
 
     char *output;           /* Optional target wl_output name (NULL = default) */
@@ -82,13 +100,37 @@ struct stb_workspace_info {
     int focused_column;
 };
 
+struct stb_output_info {
+    char name[32];
+    bool active;            /* True if this output currently holds compositor focus */
+    int active_workspace;   /* Active workspace index on this output (-1 if unset) */
+    int scale_100;          /* Output scale * 100 (e.g. 150 = 1.50x) */
+    int width;
+    int height;
+    int x;
+    int y;
+};
+
 struct stb_wm_state {
     bool connected;
+    bool standalone;        /* True when populated by ext-workspace/wlr-foreign-toplevel without wls-wm IPC */
+    bool output_unfocused;  /* True on non-focused outputs in multi-monitor wls-wm state */
     bool overview;
     bool fullscreen;
+    bool locked;
     bool has_urgent;
     int workspace_index;
     int workspace_count;
+
+    bool has_output_info;
+    char output_name[32];
+    int output_width;
+    int output_height;
+    int output_scale_100;   /* Output scale * 100 (e.g. 150 = 1.50x) */
+    int output_hz;
+
+    struct stb_output_info outputs[STB_MAX_OUTPUTS];
+    int output_len;
 
     bool has_focused;
     char focused_app[96];
@@ -116,8 +158,11 @@ void stb_ipc_init(struct stb_ipc *ipc);
 bool stb_ipc_connect(struct stb_ipc *ipc, const char *override_sock);
 void stb_ipc_disconnect(struct stb_ipc *ipc);
 bool stb_ipc_poll_read(struct stb_ipc *ipc);
+bool stb_ipc_has_pending(const struct stb_ipc *ipc);
 bool stb_ipc_send_action(struct stb_ipc *ipc, const char *action_cmd);
 bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out);
+void stb_wm_state_for_output(const struct stb_wm_state *src, const char *output_name,
+                             struct stb_wm_state *out);
 
 /* ---------- Lightweight Native Linux System Probes ---------- */
 
@@ -159,6 +204,7 @@ struct stb_sysinfo {
     bool net_up;
     bool net_wifi;
     bool vpn_up;
+    bool net_dirty;         /* Deferred trailing-edge rescan pending after <100ms debounce */
     char net_iface[32];
     int netlink_fd;
 
@@ -172,9 +218,12 @@ struct stb_sysinfo {
     double bat_watts;   /* Current draw/charge rate in W, 0.0 if unavailable */
     uint64_t last_bat_ms;
     uint64_t last_net_ms;
+    uint64_t last_power_scan_ms;
     bool power_scanned;
     char bat_name[128];
     char mains_name[128];
+    char mains_names[STB_MAX_MAINS][128];
+    int mains_count;
 
     /* Volume & Mic (async wpctl via posix_spawnp + non-blocking pipe) */
     bool wpctl_missing;
@@ -200,6 +249,7 @@ struct stb_sysinfo {
     char status_text[65];
 
     /* Backlight brightness (/sys/class/backlight + async brightnessctl) */
+    bool brightnessctl_missing;
     bool has_brightness;
     int brightness_pct; /* 0..100 */
     uint64_t last_bri_ms;
@@ -241,6 +291,8 @@ bool stb_sysinfo_poll_brightness(struct stb_sysinfo *si);
 void stb_sysinfo_adjust_brightness(struct stb_sysinfo *si, int delta_pct);
 int stb_sysinfo_netlink_fd(const struct stb_sysinfo *si);
 bool stb_sysinfo_poll_netlink(struct stb_sysinfo *si);
+bool stb_sysinfo_flush_netlink(struct stb_sysinfo *si);
+int stb_sysinfo_next_timeout_ms(const struct stb_sysinfo *si);
 void stb_sysinfo_sync_netlink(struct stb_sysinfo *si, bool enable);
 
 /* ---------- Standalone Wayland WM Protocols (ext-workspace-v1 + wlr-foreign-toplevel) ---------- */
@@ -254,6 +306,14 @@ bool stb_wl_wm_try_bind(struct stb_wl_wm *wm, struct wl_registry *reg,
                         uint32_t name, const char *iface, uint32_t ver);
 const struct stb_wm_state *stb_wl_wm_state(const struct stb_wl_wm *wm);
 bool stb_wl_wm_activate_workspace(struct stb_wl_wm *wm, int index);
+#ifdef STB_TESTING
+void stb_wl_wm_test_set_ws(struct stb_wl_wm *wm, int slot, const char *name,
+                           uint32_t state, bool has_coord, uint32_t coord_x);
+void stb_wl_wm_test_set_toplevel(struct stb_wl_wm *wm, int slot, const char *app_id,
+                                 const char *title, bool activated, bool maximized,
+                                 bool fullscreen);
+void stb_wl_wm_test_rebuild(struct stb_wl_wm *wm);
+#endif
 
 /* ---------- Interactive Bar Hitboxes ---------- */
 

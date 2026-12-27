@@ -3,11 +3,61 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+/* ---------- Zero-Dep Logging (WLS_TOPBAR_LOG) ---------- */
+
+static enum stb_log_level g_log_level = STB_LOG_INFO;
+static bool g_log_inited = false;
+
+static bool streq_ci(const char *a, const char *b);
+
+void stb_log_init(void) {
+    g_log_inited = true;
+    g_log_level = STB_LOG_INFO;
+    const char *env = getenv("WLS_TOPBAR_LOG");
+    if (!env || env[0] == '\0') return;
+    if (streq_ci(env, "error") || streq_ci(env, "err")) {
+        g_log_level = STB_LOG_ERROR;
+    } else if (streq_ci(env, "warn") || streq_ci(env, "warning")) {
+        g_log_level = STB_LOG_WARN;
+    } else if (streq_ci(env, "info")) {
+        g_log_level = STB_LOG_INFO;
+    } else if (streq_ci(env, "debug") || strcmp(env, "1") == 0) {
+        g_log_level = STB_LOG_DEBUG;
+    }
+}
+
+enum stb_log_level stb_log_get_level(void) {
+    if (!g_log_inited) stb_log_init();
+    return g_log_level;
+}
+
+void stb_log(enum stb_log_level level, const char *fmt, ...) {
+    if (!g_log_inited) stb_log_init();
+    if (level > g_log_level) return;
+
+    const char *tag = "";
+    switch (level) {
+    case STB_LOG_ERROR: tag = "ERROR: "; break;
+    case STB_LOG_WARN:  tag = "WARN: ";  break;
+    case STB_LOG_DEBUG: tag = "DEBUG: "; break;
+    default:            tag = "";        break;
+    }
+
+    fprintf(stderr, "[wls-topbar] %s", tag);
+    va_list ap;
+    va_start(ap, fmt);
+    vfprintf(stderr, fmt, ap);
+    va_end(ap);
+    fputc('\n', stderr);
+}
 
 static const char *DEFAULT_CONFIG_TEXT =
     "# wls-topbar configuration — Wayland Simple Topbar\n"
@@ -21,10 +71,12 @@ static const char *DEFAULT_CONFIG_TEXT =
     "font            = auto\n"
     "font_bold       = auto\n"
     "\n"
-    "bg_color        = #12151CE8\n"
-    "border_color    = #FFFFFF1A\n"
-    "fg_color        = #EDF1F7FF\n"
-    "muted_color     = #9AA5B8FF\n"
+    "# Optional shared wls suite theme file (include depth 1; explicit colors below override)\n"
+    "# theme         = ~/.config/wls/theme.conf\n"
+    "bg_color        = #14171EE8\n"
+    "border_color    = #2C3444FF\n"
+    "fg_color        = #DCE3F0FF\n"
+    "muted_color     = #7A8599FF\n"
     "accent_color    = #7FC8FFFF\n"
     "hover_color     = #FFFFFF18\n"
     "\n"
@@ -42,6 +94,7 @@ static const char *DEFAULT_CONFIG_TEXT =
     "show_battery    = true\n"
     "battery_detailed = true\n"
     "show_kb_layout  = false\n"
+    "show_output     = false\n"
     "ipc             = true\n"
     "# output        = DP-1\n"
     "# status_file   = /run/user/1000/wls-status.txt\n"
@@ -73,18 +126,31 @@ static bool streq_ci(const char *a, const char *b) {
 }
 
 static bool parse_bool(const char *val, bool *out) {
-    if (streq_ci(val, "true") || streq_ci(val, "yes") || strcmp(val, "1") == 0) {
+    if (streq_ci(val, "true") || streq_ci(val, "on") || streq_ci(val, "yes") ||
+        strcmp(val, "1") == 0) {
         *out = true;
         return true;
     }
-    if (streq_ci(val, "false") || streq_ci(val, "no") || strcmp(val, "0") == 0) {
+    if (streq_ci(val, "false") || streq_ci(val, "off") || streq_ci(val, "no") ||
+        strcmp(val, "0") == 0) {
         *out = false;
         return true;
     }
     return false;
 }
 
-static bool parse_hex_color(const char *s, struct stb_color *out) {
+static bool parse_int_range(const char *val, int min_v, int max_v, int *out) {
+    if (!val || val[0] == '\0' || isspace((unsigned char)val[0])) return false;
+    errno = 0;
+    char *end = NULL;
+    long v = strtol(val, &end, 10);
+    if (errno == ERANGE || end == val || *end != '\0') return false;
+    if (v < (long)min_v || v > (long)max_v) return false;
+    *out = (int)v;
+    return true;
+}
+
+static bool parse_hex_color_alpha(const char *s, uint8_t default_alpha, struct stb_color *out) {
     if (!s) return false;
     if (*s == '#') s++;
     size_t len = strlen(s);
@@ -97,7 +163,7 @@ static bool parse_hex_color(const char *s, struct stb_color *out) {
         out->r = (uint8_t)((v >> 16) & 0xFFu);
         out->g = (uint8_t)((v >> 8) & 0xFFu);
         out->b = (uint8_t)(v & 0xFFu);
-        out->a = 255;
+        out->a = default_alpha;
     } else {
         out->r = (uint8_t)((v >> 24) & 0xFFu);
         out->g = (uint8_t)((v >> 16) & 0xFFu);
@@ -105,6 +171,166 @@ static bool parse_hex_color(const char *s, struct stb_color *out) {
         out->a = (uint8_t)(v & 0xFFu);
     }
     return true;
+}
+
+static bool parse_hex_color(const char *s, struct stb_color *out) {
+    return parse_hex_color_alpha(s, 0xFFu, out);
+}
+
+static void strip_config_comment(char *line) {
+    for (char *p = line; *p; p++) {
+        if (*p == '#' && (p == line || isspace((unsigned char)p[-1]))) {
+            char *eq_before = strchr(line, '=');
+            if (!eq_before || p < eq_before) {
+                *p = '\0';
+                break;
+            }
+            /* Keep '#<token>' when it is the first non-space token after '=' */
+            char *q = eq_before + 1;
+            while (q < p && isspace((unsigned char)*q)) q++;
+            if (q == p && p[1] != '\0' && !isspace((unsigned char)p[1])) {
+                continue;
+            }
+            *p = '\0';
+            break;
+        }
+    }
+}
+
+static bool expand_home_path(const char *raw, char *out, size_t cap) {
+    if (!raw || !out || cap == 0) return false;
+    if (raw[0] == '~' && (raw[1] == '/' || raw[1] == '\0')) {
+        const char *home = getenv("HOME");
+        if (!home || home[0] == '\0') return false;
+        int n = snprintf(out, cap, "%s%s", home, raw + 1);
+        return n > 0 && (size_t)n < cap;
+    }
+    int n = snprintf(out, cap, "%s", raw);
+    return n > 0 && (size_t)n < cap;
+}
+
+static bool load_theme_file(struct stb_config *next, const char *raw_path, int depth) {
+    if (!next || !raw_path || raw_path[0] == '\0') return false;
+    if (depth >= 1) {
+        stb_log(STB_LOG_WARN, "%s: nested 'theme' include is not allowed (max depth 1)", raw_path);
+        return false;
+    }
+
+    char resolved[560];
+    if (!expand_home_path(raw_path, resolved, sizeof(resolved))) {
+        stb_log(STB_LOG_WARN, "theme path '%s': failed to resolve path", raw_path);
+        return false;
+    }
+
+    int fd = open(resolved, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
+    if (fd < 0) {
+        stb_log(STB_LOG_WARN, "%s: failed to open theme file: %s", resolved, strerror(errno));
+        return false;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        stb_log(STB_LOG_WARN, "%s: fstat failed on theme file: %s", resolved, strerror(errno));
+        close(fd);
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        stb_log(STB_LOG_WARN, "%s: theme path is not a regular file", resolved);
+        close(fd);
+        return false;
+    }
+    if (st.st_size > (1024 * 1024)) {
+        stb_log(STB_LOG_WARN, "%s: theme file exceeds 1 MiB limit", resolved);
+        close(fd);
+        return false;
+    }
+    FILE *f = fdopen(fd, "r");
+    if (!f) {
+        stb_log(STB_LOG_WARN, "%s: fdopen failed on theme file: %s", resolved, strerror(errno));
+        close(fd);
+        return false;
+    }
+
+    char line[512];
+    int lineno = 0;
+    bool ok = true;
+
+    while (fgets(line, sizeof(line), f)) {
+        lineno++;
+        size_t line_len = strlen(line);
+        if (line_len == sizeof(line) - 1u && line[line_len - 1u] != '\n' && !feof(f)) {
+            stb_log(STB_LOG_WARN, "%s:%d: theme line exceeds %zu-byte limit",
+                    resolved, lineno, sizeof(line) - 1u);
+            ok = false;
+            break;
+        }
+        strip_config_comment(line);
+        char *s = trim(line);
+        if (*s == '\0') continue;
+
+        char *eq = strchr(s, '=');
+        if (!eq) {
+            stb_log(STB_LOG_WARN, "%s:%d: expected 'key = value' in theme file", resolved, lineno);
+            ok = false;
+            break;
+        }
+        *eq = '\0';
+        char *key = trim(s);
+        char *val = trim(eq + 1);
+
+        if (streq_ci(key, "theme")) {
+            stb_log(STB_LOG_WARN, "%s:%d: nested 'theme' include is not allowed (max depth 1)",
+                    resolved, lineno);
+            ok = false;
+            break;
+        } else if (streq_ci(key, "bg")) {
+            if (!parse_hex_color_alpha(val, 0xE8u, &next->bg_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid theme bg '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        resolved, lineno, val);
+                ok = false;
+                break;
+            }
+        } else if (streq_ci(key, "fg")) {
+            if (!parse_hex_color_alpha(val, 0xFFu, &next->fg_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid theme fg '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        resolved, lineno, val);
+                ok = false;
+                break;
+            }
+        } else if (streq_ci(key, "accent")) {
+            if (!parse_hex_color_alpha(val, 0xFFu, &next->accent_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid theme accent '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        resolved, lineno, val);
+                ok = false;
+                break;
+            }
+        } else if (streq_ci(key, "muted")) {
+            if (!parse_hex_color_alpha(val, 0xFFu, &next->muted_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid theme muted '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        resolved, lineno, val);
+                ok = false;
+                break;
+            }
+        } else if (streq_ci(key, "border")) {
+            if (!parse_hex_color_alpha(val, 0xFFu, &next->border_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid theme border '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        resolved, lineno, val);
+                ok = false;
+                break;
+            }
+        } else {
+            stb_log(STB_LOG_WARN, "%s:%d: unknown theme key '%s'", resolved, lineno, key);
+            ok = false;
+            break;
+        }
+    }
+
+    if (ok && ferror(f)) {
+        stb_log(STB_LOG_WARN, "%s: read error while parsing theme file", resolved);
+        ok = false;
+    }
+
+    fclose(f);
+    return ok;
 }
 
 void stb_config_free(struct stb_config *cfg) {
@@ -134,10 +360,10 @@ void stb_config_init_defaults(struct stb_config *cfg) {
     memset(cfg, 0, sizeof(*cfg));
     cfg->height       = 30;
     cfg->font_size    = 13;
-    cfg->bg_color     = (struct stb_color){ 0x12, 0x15, 0x1C, 0xE8 };
-    cfg->border_color = (struct stb_color){ 0xFF, 0xFF, 0xFF, 0x1A };
-    cfg->fg_color     = (struct stb_color){ 0xED, 0xF1, 0xF7, 0xFF };
-    cfg->muted_color  = (struct stb_color){ 0x9A, 0xA5, 0xB8, 0xFF };
+    cfg->bg_color     = (struct stb_color){ 0x14, 0x17, 0x1E, 0xE8 };
+    cfg->border_color = (struct stb_color){ 0x2C, 0x34, 0x44, 0xFF };
+    cfg->fg_color     = (struct stb_color){ 0xDC, 0xE3, 0xF0, 0xFF };
+    cfg->muted_color  = (struct stb_color){ 0x7A, 0x85, 0x99, 0xFF };
     cfg->accent_color = (struct stb_color){ 0x7F, 0xC8, 0xFF, 0xFF };
     cfg->hover_color  = (struct stb_color){ 0xFF, 0xFF, 0xFF, 0x18 };
     snprintf(cfg->clock_format, sizeof(cfg->clock_format), "%s", "%a %b %e  %H:%M");
@@ -154,20 +380,36 @@ void stb_config_init_defaults(struct stb_config *cfg) {
     cfg->show_battery     = true;
     cfg->battery_detailed = true;
     cfg->show_kb_layout   = false;
+    cfg->show_output      = false;
     cfg->use_ipc          = true;
 }
 
 bool stb_config_load_file(struct stb_config *cfg, const char *path) {
     if (!cfg || !path) return false;
     int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOCTTY);
-    if (fd < 0) return false;
+    if (fd < 0) {
+        stb_log(STB_LOG_WARN, "%s: failed to open config: %s", path, strerror(errno));
+        return false;
+    }
     struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (1024 * 1024)) {
+    if (fstat(fd, &st) != 0) {
+        stb_log(STB_LOG_WARN, "%s: fstat failed: %s", path, strerror(errno));
+        close(fd);
+        return false;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        stb_log(STB_LOG_WARN, "%s: config path is not a regular file", path);
+        close(fd);
+        return false;
+    }
+    if (st.st_size > (1024 * 1024)) {
+        stb_log(STB_LOG_WARN, "%s: config file exceeds 1 MiB limit", path);
         close(fd);
         return false;
     }
     FILE *f = fdopen(fd, "r");
     if (!f) {
+        stb_log(STB_LOG_WARN, "%s: fdopen failed: %s", path, strerror(errno));
         close(fd);
         return false;
     }
@@ -182,32 +424,21 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
 
     while (fgets(line, sizeof(line), f)) {
         lineno++;
-        /* Strip comments ONLY when '#' is at start of line or preceded by whitespace
-         * so hex colors like #12151CE8 are preserved cleanly! */
-        for (char *p = line; *p; p++) {
-            if (*p == '#' && (p == line || isspace((unsigned char)p[-1]))) {
-                /* Keep '#RRGGBB' right after '=' */
-                char *eq_before = strchr(line, '=');
-                if (!eq_before || p < eq_before) {
-                    *p = '\0';
-                    break;
-                }
-                /* If after '=', check if it looks like a hex color (6 or 8 hex digits) */
-                int hex_cnt = 0;
-                while (isxdigit((unsigned char)p[1 + hex_cnt])) hex_cnt++;
-                if (hex_cnt != 6 && hex_cnt != 8) {
-                    *p = '\0';
-                    break;
-                }
-            }
+        size_t line_len = strlen(line);
+        if (line_len == sizeof(line) - 1u && line[line_len - 1u] != '\n' && !feof(f)) {
+            stb_log(STB_LOG_WARN, "%s:%d: config line exceeds %zu-byte limit",
+                    path, lineno, sizeof(line) - 1u);
+            ok = false;
+            break;
         }
+        strip_config_comment(line);
 
         char *s = trim(line);
         if (*s == '\0') continue;
 
         char *eq = strchr(s, '=');
         if (!eq) {
-            fprintf(stderr, "[wls-topbar] %s:%d: expected 'key = value'\n", path, lineno);
+            stb_log(STB_LOG_WARN, "%s:%d: expected 'key = value'", path, lineno);
             ok = false;
             break;
         }
@@ -216,12 +447,22 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
         char *val = trim(eq + 1);
 
         if (streq_ci(key, "height")) {
-            int h = atoi(val);
-            if (h < 20 || h > 64) { ok = false; break; }
+            int h = 0;
+            if (!parse_int_range(val, 20, 64, &h)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid height '%s' (expected integer 20..64)",
+                        path, lineno, val);
+                ok = false;
+                break;
+            }
             next.height = h;
         } else if (streq_ci(key, "font_size")) {
-            int fs = atoi(val);
-            if (fs < 8 || fs > 32) { ok = false; break; }
+            int fs = 0;
+            if (!parse_int_range(val, 8, 32, &fs)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid font_size '%s' (expected integer 8..32)",
+                        path, lineno, val);
+                ok = false;
+                break;
+            }
             next.font_size = fs;
         } else if (streq_ci(key, "font")) {
             free(next.font_path);
@@ -229,50 +470,151 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
         } else if (streq_ci(key, "font_bold")) {
             free(next.font_bold_path);
             next.font_bold_path = (streq_ci(val, "auto") || *val == '\0') ? NULL : strdup(val);
+        } else if (streq_ci(key, "theme")) {
+            if (*val != '\0' && !streq_ci(val, "none")) {
+                if (!load_theme_file(&next, val, 0)) {
+                    stb_log(STB_LOG_WARN, "%s:%d: failed to load theme '%s'", path, lineno, val);
+                    ok = false;
+                    break;
+                }
+            }
         } else if (streq_ci(key, "bg_color")) {
-            if (!parse_hex_color(val, &next.bg_color)) { ok = false; break; }
+            if (!parse_hex_color(val, &next.bg_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid bg_color '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        path, lineno, val);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "border_color")) {
-            if (!parse_hex_color(val, &next.border_color)) { ok = false; break; }
+            if (!parse_hex_color(val, &next.border_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid border_color '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        path, lineno, val);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "fg_color")) {
-            if (!parse_hex_color(val, &next.fg_color)) { ok = false; break; }
+            if (!parse_hex_color(val, &next.fg_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid fg_color '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        path, lineno, val);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "muted_color")) {
-            if (!parse_hex_color(val, &next.muted_color)) { ok = false; break; }
+            if (!parse_hex_color(val, &next.muted_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid muted_color '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        path, lineno, val);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "accent_color")) {
-            if (!parse_hex_color(val, &next.accent_color)) { ok = false; break; }
+            if (!parse_hex_color(val, &next.accent_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid accent_color '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        path, lineno, val);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "hover_color")) {
-            if (!parse_hex_color(val, &next.hover_color)) { ok = false; break; }
+            if (!parse_hex_color(val, &next.hover_color)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid hover_color '%s' (expected #RRGGBB or #RRGGBBAA)",
+                        path, lineno, val);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "clock_format")) {
             snprintf(next.clock_format, sizeof(next.clock_format), "%s", val);
         } else if (streq_ci(key, "clock_seconds")) {
-            if (!parse_bool(val, &next.clock_seconds)) { ok = false; break; }
+            if (!parse_bool(val, &next.clock_seconds)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "show_title")) {
-            if (!parse_bool(val, &next.show_title)) { ok = false; break; }
+            if (!parse_bool(val, &next.show_title)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "show_workspaces")) {
-            if (!parse_bool(val, &next.show_workspaces)) { ok = false; break; }
+            if (!parse_bool(val, &next.show_workspaces)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "show_cpu")) {
-            if (!parse_bool(val, &next.show_cpu)) { ok = false; break; }
+            if (!parse_bool(val, &next.show_cpu)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "cpu_interval")) {
-            int ci = atoi(val);
-            if (ci < 1 || ci > 60) { ok = false; break; }
+            int ci = 0;
+            if (!parse_int_range(val, 1, 60, &ci)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid cpu_interval '%s' (expected integer 1..60)",
+                        path, lineno, val);
+                ok = false;
+                break;
+            }
             next.cpu_interval = ci;
         } else if (streq_ci(key, "show_ram")) {
-            if (!parse_bool(val, &next.show_ram)) { ok = false; break; }
+            if (!parse_bool(val, &next.show_ram)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "show_net")) {
-            if (!parse_bool(val, &next.show_net)) { ok = false; break; }
+            if (!parse_bool(val, &next.show_net)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "show_volume")) {
-            if (!parse_bool(val, &next.show_volume)) { ok = false; break; }
+            if (!parse_bool(val, &next.show_volume)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "show_mic")) {
-            if (!parse_bool(val, &next.show_mic)) { ok = false; break; }
+            if (!parse_bool(val, &next.show_mic)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "show_brightness")) {
-            if (!parse_bool(val, &next.show_brightness)) { ok = false; break; }
+            if (!parse_bool(val, &next.show_brightness)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "show_battery")) {
-            if (!parse_bool(val, &next.show_battery)) { ok = false; break; }
+            if (!parse_bool(val, &next.show_battery)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "battery_detailed")) {
-            if (!parse_bool(val, &next.battery_detailed)) { ok = false; break; }
+            if (!parse_bool(val, &next.battery_detailed)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "show_kb_layout")) {
-            if (!parse_bool(val, &next.show_kb_layout)) { ok = false; break; }
+            if (!parse_bool(val, &next.show_kb_layout)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
+        } else if (streq_ci(key, "show_output")) {
+            if (!parse_bool(val, &next.show_output)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "ipc")) {
-            if (!parse_bool(val, &next.use_ipc)) { ok = false; break; }
+            if (!parse_bool(val, &next.use_ipc)) {
+                stb_log(STB_LOG_WARN, "%s:%d: invalid boolean '%s' for '%s'", path, lineno, val, key);
+                ok = false;
+                break;
+            }
         } else if (streq_ci(key, "output")) {
             set_opt_str(&next.output, streq_ci(val, "auto") ? NULL : val);
         } else if (streq_ci(key, "status_file")) {
@@ -296,10 +638,15 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
         } else if (streq_ci(key, "on_click_status")) {
             set_opt_str(&next.on_click_status, val);
         } else {
-            fprintf(stderr, "[wls-topbar] %s:%d: unknown key '%s'\n", path, lineno, key);
+            stb_log(STB_LOG_WARN, "%s:%d: unknown key '%s'", path, lineno, key);
             ok = false;
             break;
         }
+    }
+
+    if (ok && ferror(f)) {
+        stb_log(STB_LOG_WARN, "%s: read error while parsing config file", path);
+        ok = false;
     }
 
     fclose(f);
@@ -358,7 +705,7 @@ bool stb_config_load_auto(struct stb_config *cfg, const char *override_path) {
         if (f) {
             fwrite(DEFAULT_CONFIG_TEXT, 1, strlen(DEFAULT_CONFIG_TEXT), f);
             fclose(f);
-            fprintf(stderr, "[wls-topbar] created default config at %s\n", path);
+            stb_log(STB_LOG_INFO, "created default config at %s", path);
         }
     }
     if (access(path, R_OK) == 0) {

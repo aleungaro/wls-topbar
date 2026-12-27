@@ -1,4 +1,4 @@
-.TH WLS-TOPBAR 1 "2026-12-26" "wls-topbar 0.12.1" "User Commands"
+.TH WLS-TOPBAR 1 "2026-12-27" "wls-topbar 0.13.0" "User Commands"
 .SH NAME
 wls-topbar \- Wayland Simple Topbar (minimal macOS-inspired Wayland top bar)
 .SH SYNOPSIS
@@ -7,6 +7,7 @@ wls-topbar \- Wayland Simple Topbar (minimal macOS-inspired Wayland top bar)
 .RI [ \-s | \-\-socket " " PATH ]
 .RI [ \-o | \-\-output " " NAME ]
 .RI [ \-\-standalone ]
+.RI [ \-\-check\-config ]
 .RI [ \-v | \-\-version ]
 .RI [ \-h | \-\-help ]
 .SH DESCRIPTION
@@ -51,6 +52,10 @@ Disable \fBwls-wm\fR IPC connection attempts and use standard Wayland protocols
 (\fBext-workspace-v1\fR and \fBwlr-foreign-toplevel-management-v1\fR) for
 workspace and window-title state. Equivalent to setting \fBipc = false\fR.
 .TP
+.BR \-\-check\-config
+Validate the selected configuration file (or built-in defaults if none exists)
+and exit \fB0\fR on success or \fB1\fR on error without connecting to Wayland.
+.TP
 .BR \-v ", " \-\-version
 Print version string and exit.
 .TP
@@ -91,7 +96,7 @@ Left-click centers the focused column; middle-click closes the focused window.
 .TP
 .B Workspace pills
 Left-click focuses the clicked workspace; scroll switches workspaces up or
-down.
+down (supported under both \fBwls-wm\fR IPC and standalone \fBext-workspace-v1\fR).
 .TP
 .B Bar background
 Scroll focuses the left or right column in \fBwls-wm\fR.
@@ -130,14 +135,14 @@ left-click or middle-click toggles mute (left-click runs
 \fB@DEFAULT_AUDIO_SOURCE@\fR.
 .SH SIGNALS
 .TP
-.B SIGUSR1
-Trigger an immediate volume and sysinfo refresh (useful from volume or
-brightness keybindings, e.g. \fBpkill \-USR1 wls-topbar\fR).
-.TP
 .B SIGHUP
-Hot-reload the configuration file live without restarting the bar. If the
-updated file contains a syntax or validation error, the previous configuration
-is preserved.
+Atomically hot-reload the configuration file live without restarting the bar.
+If the updated file contains a syntax or validation error, the previous
+configuration is preserved.
+.TP
+.B SIGUSR1
+Trigger an immediate volume, microphone, and sysinfo refresh (useful from
+volume or brightness keybindings, e.g. \fBpkill \-USR1 wls-topbar\fR).
 .TP
 .BR SIGINT ", " SIGTERM
 Shut down cleanly and release Wayland resources.
@@ -153,7 +158,8 @@ Configuration lookup order:
 .PP
 Files use \fBkey = value\fR syntax with \fB#\fR comments. Colors accept
 \fB#RRGGBB\fR or \fB#RRGGBBAA\fR hex values; booleans accept
-\fBtrue\fR/\fBfalse\fR, \fByes\fR/\fBno\fR, or \fB1\fR/\fB0\fR.
+\fBtrue\fR/\fBfalse\fR, \fBon\fR/\fBoff\fR, \fByes\fR/\fBno\fR, or
+\fB1\fR/\fB0\fR (case-insensitive).
 .TP
 .B height
 Bar height in logical pixels, \fB20\fR to \fB64\fR (default: \fB30\fR).
@@ -164,6 +170,14 @@ Font size in logical pixels, \fB8\fR to \fB32\fR (default: \fB13\fR).
 .BR font ", " font_bold
 Path to regular and bold TrueType/OpenType font files, or \fBauto\fR for
 automatic system font discovery (default: \fBauto\fR).
+.TP
+.B theme
+Optional path to a shared \fBwls\fR suite theme file (include depth 1, supports
+\fB~/\fR expansion, e.g. \fI~/.config/wls/theme.conf\fR) defining flat
+\fBbg\fR, \fBfg\fR, \fBaccent\fR, \fBmuted\fR, and \fBborder\fR color tokens
+in \fB#RRGGBB\fR (preserving \fB0xE8\fR translucency on \fBbg_color\fR and
+\fB0xFF\fR on others) or \fB#RRGGBBAA\fR format. Explicit color keys appearing
+after \fBtheme\fR override the included tokens.
 .TP
 .BR bg_color ", " border_color ", " fg_color ", " muted_color ", " accent_color ", " hover_color
 UI color palette in \fB#RRGGBB\fR or \fB#RRGGBBAA\fR format.
@@ -190,6 +204,10 @@ Show ETA and power draw in Watts alongside battery percentage (default:
 Show the active keyboard layout pill reported by \fBwls-wm\fR (default:
 \fBfalse\fR).
 .TP
+.B show_output
+Show a compact active output and scale indicator reported by \fBwls-wm\fR
+(default: \fBfalse\fR).
+.TP
 .B output
 Wayland output name to bind to, or \fBauto\fR for the compositor default.
 Overridden by \fB\-o\fR/\fB\-\-output\fR.
@@ -202,12 +220,18 @@ and \fBwlr-foreign-toplevel-management-v1\fR directly.
 .B status_file
 Optional path to a plain text file watched via Linux \fBinotify\fR(7). Its
 first line (capped to 64 bytes, UTF-8 safe) is rendered as a subtle pill
-before system metrics. Empty by default (hidden, zero cost).
+before system metrics. Empty by default (hidden, zero cost). See
+\fIextra/status-helpers/\fR for zero-DBus POSIX helper scripts (media, DND,
+Bluetooth).
 .TP
 .BR on_click_wifi ", " on_click_cpu ", " on_click_ram ", " on_click_battery ", " on_click_clock ", " on_click_volume ", " on_click_brightness ", " on_click_kb_layout ", " on_click_status
 Optional shell commands executed via \fB/bin/sh \-c\fR when the corresponding
 widget is left-clicked. When empty or unset, the built-in click action is used.
 .SH ENVIRONMENT
+.TP
+.B WLS_TOPBAR_LOG
+Set diagnostic log verbosity: \fBerror\fR, \fBwarn\fR, \fBinfo\fR (default),
+or \fBdebug\fR.
 .TP
 .B WLS_TOPBAR_CONFIG
 Path to a configuration file (checked when \fB\-c\fR is not passed; falls back
