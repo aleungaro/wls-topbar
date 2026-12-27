@@ -501,19 +501,24 @@ static void setup_status_watch(struct stb_app *app) {
 
     char dir[512];
     const char *slash = strrchr(app->status_path, '/');
+    const char *base;
     if (!slash) {
         snprintf(dir, sizeof(dir), ".");
-        snprintf(app->status_base, sizeof(app->status_base), "%s", app->status_path);
+        base = app->status_path;
     } else if (slash == app->status_path) {
         snprintf(dir, sizeof(dir), "/");
-        snprintf(app->status_base, sizeof(app->status_base), "%s", slash + 1);
+        base = slash + 1;
     } else {
         size_t dlen = (size_t)(slash - app->status_path);
         if (dlen >= sizeof(dir)) dlen = sizeof(dir) - 1u;
         memcpy(dir, app->status_path, dlen);
         dir[dlen] = '\0';
-        snprintf(app->status_base, sizeof(app->status_base), "%s", slash + 1);
+        base = slash + 1;
     }
+    size_t blen = strlen(base);
+    if (blen >= sizeof(app->status_base)) blen = sizeof(app->status_base) - 1u;
+    memcpy(app->status_base, base, blen);
+    app->status_base[blen] = '\0';
 
     (void)stb_read_status_file(app->status_path, app->sys.status_text, sizeof(app->sys.status_text));
 
