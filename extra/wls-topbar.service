@@ -1,9 +1,11 @@
 [Unit]
 Description=wls-topbar — Wayland Simple Topbar
-# Note: Do not enable if your compositor config already runs `exec = wls-topbar`.
+# Note: Single-instance flock prevents stacking if exec = wls-topbar is also configured.
 PartOf=graphical-session.target
 After=graphical-session.target
 ConditionEnvironment=WAYLAND_DISPLAY
+StartLimitIntervalSec=30
+StartLimitBurst=15
 
 [Service]
 Type=simple

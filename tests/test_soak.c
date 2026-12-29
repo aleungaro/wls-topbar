@@ -21,6 +21,10 @@ static void write_tmp_file(const char *path, const char *content) {
 
 static void soak_config_reloads(void) {
     pid_t pid = getpid();
+    char empty_xdg[128];
+    snprintf(empty_xdg, sizeof(empty_xdg), "/tmp/wls_topbar_soak_xdg_%ld", (long)pid);
+    setenv("XDG_CONFIG_HOME", empty_xdg, 1);
+
     char p_valid1[128], p_valid2[128], p_inv1[128], p_inv2[128], p_inv3[128], p_missing[128];
     snprintf(p_valid1, sizeof(p_valid1), "/tmp/wls_topbar_soak_v1_%ld.conf", (long)pid);
     snprintf(p_valid2, sizeof(p_valid2), "/tmp/wls_topbar_soak_v2_%ld.conf", (long)pid);
@@ -228,6 +232,7 @@ static void soak_renderer_draw(void) {
         wm.focused_sticky = ((i % 6) == 0);
         wm.focused_floating = ((i % 6) == 1);
         wm.focused_maximized = ((i % 6) == 2);
+        wm.scratchpad_count = (i % 5);
         snprintf(wm.kb_layout, sizeof(wm.kb_layout), "%s", kb_layouts[i % 5]);
 
         int ws_cnt = (i % 10);

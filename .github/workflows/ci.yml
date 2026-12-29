@@ -82,7 +82,7 @@ jobs:
       - name: Run unit tests
         run: make test EXTRA_CFLAGS=-Werror
 
-      - name: Run ASan + UBSan soak tests
+      - name: Run ASan + UBSan unit & soak tests
         run: make soak EXTRA_CFLAGS=-Werror
 
       - name: Verify staged install & systemd unit
@@ -93,9 +93,17 @@ jobs:
           test -f /tmp/wls-topbar-stage/usr/share/man/man1/wls-topbar.1
           test -f /tmp/wls-topbar-stage/usr/lib/systemd/user/wls-topbar.service
           test -f /tmp/wls-topbar-stage/usr/share/wls-topbar/config.conf
+          test -x /tmp/wls-topbar-stage/usr/share/wls-topbar/status-helpers/wls-status-bt.sh
+          test -x /tmp/wls-topbar-stage/usr/share/wls-topbar/status-helpers/wls-status-dnd.sh
+          test -x /tmp/wls-topbar-stage/usr/share/wls-topbar/status-helpers/wls-status-media.sh
+          test -f /tmp/wls-topbar-stage/usr/share/wls-topbar/status-helpers/README.md
           test -f /tmp/wls-topbar-stage/usr/share/licenses/wls-topbar/LICENSE
           grep -qx 'ExecStart=/usr/bin/wls-topbar' /tmp/wls-topbar-stage/usr/lib/systemd/user/wls-topbar.service
+          grep -qx 'StartLimitIntervalSec=30' /tmp/wls-topbar-stage/usr/lib/systemd/user/wls-topbar.service
+          grep -qx 'StartLimitBurst=15' /tmp/wls-topbar-stage/usr/lib/systemd/user/wls-topbar.service
           if command -v systemd-analyze >/dev/null 2>&1; then
-            systemd-analyze verify --man=no /tmp/wls-topbar-stage/usr/lib/systemd/user/wls-topbar.service || true
+            sed 's|@PREFIX@|/tmp/wls-topbar-stage/usr|g' extra/wls-topbar.service > /tmp/wls-topbar-stage/wls-topbar.service
+            chmod 644 /tmp/wls-topbar-stage/wls-topbar.service
+            systemd-analyze verify --man=no /tmp/wls-topbar-stage/wls-topbar.service
           fi
           rm -rf /tmp/wls-topbar-stage

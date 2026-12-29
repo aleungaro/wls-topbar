@@ -7,7 +7,7 @@
 1. Enable `status_file` in `~/.config/wls-topbar/config.conf`:
 
    ```ini
-   status_file     = /run/user/1000/wls-status.txt
+   status_file     = $XDG_RUNTIME_DIR/wls-topbar/status.txt
    # Optional click action (e.g. play/pause or toggle DND):
    on_click_status = playerctl play-pause
    ```
@@ -23,12 +23,12 @@
 ## Examples
 
 ```sh
-# Stream MPRIS media status (default: $XDG_RUNTIME_DIR/wls-status.txt)
+# Stream MPRIS media status (default: ${XDG_RUNTIME_DIR:-/tmp/wls-topbar-$(id -u)}/wls-topbar/status.txt)
 ./wls-status-media.sh &
 
 # Toggle mako Do-Not-Disturb from a keybind or on_click_status
 ./wls-status-dnd.sh --toggle
 
 # One-shot Bluetooth check to a custom path
-./wls-status-bt.sh -o /run/user/1000/wls-status.txt --once
+./wls-status-bt.sh -o "$XDG_RUNTIME_DIR/wls-topbar/status.txt" --once
 ```

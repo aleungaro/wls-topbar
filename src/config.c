@@ -71,14 +71,15 @@ static const char *DEFAULT_CONFIG_TEXT =
     "font            = auto\n"
     "font_bold       = auto\n"
     "\n"
-    "# Optional shared wls suite theme file (include depth 1; explicit colors below override)\n"
+    "# Optional shared wls suite theme (~/.config/wls/theme.conf is auto-loaded if present;\n"
+    "# set theme = none to disable, or uncomment colors below to override)\n"
     "# theme         = ~/.config/wls/theme.conf\n"
-    "bg_color        = #14171EE8\n"
-    "border_color    = #2C3444FF\n"
-    "fg_color        = #DCE3F0FF\n"
-    "muted_color     = #7A8599FF\n"
-    "accent_color    = #7FC8FFFF\n"
-    "hover_color     = #FFFFFF18\n"
+    "# bg_color      = #14171EE8\n"
+    "# border_color  = #2C3444FF\n"
+    "# fg_color      = #DCE3F0FF\n"
+    "# muted_color   = #7A8599FF\n"
+    "# accent_color  = #7FC8FFFF\n"
+    "# hover_color   = #FFFFFF18\n"
     "\n"
     "clock_format    = %a %b %e  %H:%M\n"
     "clock_seconds   = false\n"
@@ -97,7 +98,7 @@ static const char *DEFAULT_CONFIG_TEXT =
     "show_output     = false\n"
     "ipc             = true\n"
     "# output        = DP-1\n"
-    "# status_file   = /run/user/1000/wls-status.txt\n"
+    "# status_file   = $XDG_RUNTIME_DIR/wls-topbar/status.txt\n"
     "\n"
     "# Optional left-click shell hooks (empty = built-in click behavior)\n"
     "# on_click_wifi       = nm-connection-editor\n"
@@ -209,6 +210,49 @@ static bool expand_home_path(const char *raw, char *out, size_t cap) {
     return n > 0 && (size_t)n < cap;
 }
 
+bool stb_expand_path(const char *raw, char *out, size_t cap) {
+    if (!raw || !out || cap == 0) return false;
+    if (raw[0] == '~' && (raw[1] == '/' || raw[1] == '\0')) {
+        return expand_home_path(raw, out, cap);
+    }
+    const char *rest = NULL;
+    if (strncmp(raw, "$XDG_RUNTIME_DIR", 16) == 0 &&
+        (raw[16] == '/' || raw[16] == '\0')) {
+        rest = raw + 16;
+    } else if (strncmp(raw, "${XDG_RUNTIME_DIR}", 18) == 0 &&
+               (raw[18] == '/' || raw[18] == '\0')) {
+        rest = raw + 18;
+    }
+    if (rest) {
+        const char *xdg_rt = getenv("XDG_RUNTIME_DIR");
+        int n;
+        if (xdg_rt && xdg_rt[0] != '\0') {
+            n = snprintf(out, cap, "%s%s", xdg_rt, rest);
+        } else {
+            n = snprintf(out, cap, "/tmp/wls-topbar-%u%s", (unsigned)geteuid(), rest);
+        }
+        return n > 0 && (size_t)n < cap;
+    }
+    int n = snprintf(out, cap, "%s", raw);
+    return n > 0 && (size_t)n < cap;
+}
+
+static void reset_default_colors(struct stb_config *cfg) {
+    cfg->bg_color     = (struct stb_color){ 0x14, 0x17, 0x1E, 0xE8 };
+    cfg->border_color = (struct stb_color){ 0x2C, 0x34, 0x44, 0xFF };
+    cfg->fg_color     = (struct stb_color){ 0xDC, 0xE3, 0xF0, 0xFF };
+    cfg->muted_color  = (struct stb_color){ 0x7A, 0x85, 0x99, 0xFF };
+    cfg->accent_color = (struct stb_color){ 0x7F, 0xC8, 0xFF, 0xFF };
+    cfg->hover_color  = (struct stb_color){ 0xFF, 0xFF, 0xFF, 0x18 };
+}
+
+static struct stb_color derive_hover_color(struct stb_color bg) {
+    if (stb_color_is_light(bg)) {
+        return (struct stb_color){ 0x00, 0x00, 0x00, 0x18 };
+    }
+    return (struct stb_color){ 0xFF, 0xFF, 0xFF, 0x18 };
+}
+
 static bool load_theme_file(struct stb_config *next, const char *raw_path, int depth) {
     if (!next || !raw_path || raw_path[0] == '\0') return false;
     if (depth >= 1) {
@@ -318,9 +362,7 @@ static bool load_theme_file(struct stb_config *next, const char *raw_path, int d
                 break;
             }
         } else {
-            stb_log(STB_LOG_WARN, "%s:%d: unknown theme key '%s'", resolved, lineno, key);
-            ok = false;
-            break;
+            stb_log(STB_LOG_WARN, "%s:%d: ignoring unknown theme key '%s'", resolved, lineno, key);
         }
     }
 
@@ -418,9 +460,35 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
     stb_config_init_defaults(&next);
     next.path = strdup(path);
 
+    /* Auto-load optional shared suite theme (~/.config/wls/theme.conf) before user config */
+    {
+        char shared_theme[560];
+        shared_theme[0] = '\0';
+        const char *xdg_cfg = getenv("XDG_CONFIG_HOME");
+        const char *home = getenv("HOME");
+        if (xdg_cfg && xdg_cfg[0] != '\0') {
+            snprintf(shared_theme, sizeof(shared_theme), "%s/wls/theme.conf", xdg_cfg);
+        } else if (home && home[0] != '\0') {
+            snprintf(shared_theme, sizeof(shared_theme), "%s/.config/wls/theme.conf", home);
+        }
+        if (shared_theme[0] != '\0' && access(shared_theme, R_OK) == 0) {
+            struct stb_config tmp_theme;
+            stb_config_init_defaults(&tmp_theme);
+            if (load_theme_file(&tmp_theme, shared_theme, 0)) {
+                next.bg_color = tmp_theme.bg_color;
+                next.border_color = tmp_theme.border_color;
+                next.fg_color = tmp_theme.fg_color;
+                next.muted_color = tmp_theme.muted_color;
+                next.accent_color = tmp_theme.accent_color;
+            }
+            stb_config_free(&tmp_theme);
+        }
+    }
+
     char line[512];
     int lineno = 0;
     bool ok = true;
+    bool hover_explicit = false;
 
     while (fgets(line, sizeof(line), f)) {
         lineno++;
@@ -466,12 +534,27 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
             next.font_size = fs;
         } else if (streq_ci(key, "font")) {
             free(next.font_path);
-            next.font_path = (streq_ci(val, "auto") || *val == '\0') ? NULL : strdup(val);
+            if (streq_ci(val, "auto") || *val == '\0') {
+                next.font_path = NULL;
+            } else {
+                char resolved[560];
+                next.font_path = expand_home_path(val, resolved, sizeof(resolved))
+                    ? strdup(resolved) : strdup(val);
+            }
         } else if (streq_ci(key, "font_bold")) {
             free(next.font_bold_path);
-            next.font_bold_path = (streq_ci(val, "auto") || *val == '\0') ? NULL : strdup(val);
+            if (streq_ci(val, "auto") || *val == '\0') {
+                next.font_bold_path = NULL;
+            } else {
+                char resolved[560];
+                next.font_bold_path = expand_home_path(val, resolved, sizeof(resolved))
+                    ? strdup(resolved) : strdup(val);
+            }
         } else if (streq_ci(key, "theme")) {
-            if (*val != '\0' && !streq_ci(val, "none")) {
+            if (streq_ci(val, "none")) {
+                reset_default_colors(&next);
+                hover_explicit = false;
+            } else if (*val != '\0') {
                 if (!load_theme_file(&next, val, 0)) {
                     stb_log(STB_LOG_WARN, "%s:%d: failed to load theme '%s'", path, lineno, val);
                     ok = false;
@@ -520,6 +603,7 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
                 ok = false;
                 break;
             }
+            hover_explicit = true;
         } else if (streq_ci(key, "clock_format")) {
             snprintf(next.clock_format, sizeof(next.clock_format), "%s", val);
         } else if (streq_ci(key, "clock_seconds")) {
@@ -618,7 +702,13 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
         } else if (streq_ci(key, "output")) {
             set_opt_str(&next.output, streq_ci(val, "auto") ? NULL : val);
         } else if (streq_ci(key, "status_file")) {
-            set_opt_str(&next.status_file, val);
+            if (val[0] == '\0') {
+                set_opt_str(&next.status_file, NULL);
+            } else {
+                char resolved[560];
+                set_opt_str(&next.status_file,
+                            stb_expand_path(val, resolved, sizeof(resolved)) ? resolved : val);
+            }
         } else if (streq_ci(key, "on_click_wifi")) {
             set_opt_str(&next.on_click_wifi, val);
         } else if (streq_ci(key, "on_click_cpu")) {
@@ -653,6 +743,10 @@ bool stb_config_load_file(struct stb_config *cfg, const char *path) {
     if (!ok) {
         stb_config_free(&next);
         return false;
+    }
+
+    if (!hover_explicit) {
+        next.hover_color = derive_hover_color(next.bg_color);
     }
 
     stb_config_free(cfg);
@@ -777,5 +871,64 @@ void stb_splice_clock_seconds(const char *fmt, char *out, size_t cap) {
 
     if (!spliced) {
         snprintf(out, cap, "%%a %%b %%e  %%H:%%M:%%S");
+    }
+}
+
+int stb_effective_poll_interval(const struct stb_config *cfg, bool show_seconds) {
+    if (show_seconds) return 1;
+    if (!cfg) return 5;
+    bool any_probe = cfg->show_cpu || cfg->show_ram || cfg->show_battery ||
+                     cfg->show_brightness || cfg->show_volume || cfg->show_mic ||
+                     cfg->show_net;
+    if (!any_probe) return 60;
+    return cfg->cpu_interval >= 1 ? cfg->cpu_interval : 5;
+}
+
+void stb_compute_next_timer_delay(const struct timespec *now_rt,
+                                  bool show_seconds,
+                                  int effective_poll_sec,
+                                  struct timespec *out_delay) {
+    if (!out_delay) return;
+    if (effective_poll_sec < 1) effective_poll_sec = 5;
+    if (!now_rt) {
+        out_delay->tv_sec = (time_t)effective_poll_sec;
+        out_delay->tv_nsec = 0;
+        return;
+    }
+
+    long nsec = now_rt->tv_nsec;
+    if (nsec < 0) nsec = 0;
+    if (nsec >= 1000000000L) nsec = 999999999L;
+
+    time_t wall_sec;
+    long wall_nsec;
+    if (show_seconds) {
+        if (nsec > 0) {
+            wall_sec = 0;
+            wall_nsec = 1000000000L - nsec;
+        } else {
+            wall_sec = 1;
+            wall_nsec = 0;
+        }
+    } else {
+        time_t mod60 = now_rt->tv_sec % 60;
+        if (mod60 < 0) mod60 += 60;
+        wall_sec = 60 - mod60;
+        wall_nsec = 0;
+        if (nsec > 0) {
+            wall_sec -= 1;
+            wall_nsec = 1000000000L - nsec;
+        }
+    }
+
+    if (wall_sec < (time_t)effective_poll_sec) {
+        out_delay->tv_sec = wall_sec;
+        out_delay->tv_nsec = wall_nsec;
+    } else {
+        out_delay->tv_sec = (time_t)effective_poll_sec;
+        out_delay->tv_nsec = 0;
+    }
+    if (out_delay->tv_sec == 0 && out_delay->tv_nsec == 0) {
+        out_delay->tv_nsec = 1000000L;
     }
 }

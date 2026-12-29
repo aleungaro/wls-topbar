@@ -449,7 +449,7 @@ static void clear_glyph_cache(struct stb_renderer *r) {
 
 static void ensure_font_size(struct stb_renderer *r, int px_size) {
     if (px_size < 8) px_size = 8;
-    if (px_size > 64) px_size = 64;
+    if (px_size > 128) px_size = 128;
     if (r->cur_px_size == px_size) return;
 
     r->cur_px_size = px_size;
@@ -818,11 +818,23 @@ static void draw_battery_icon(uint32_t *px, int bw, int bh,
     int clamped = pct < 0 ? 0 : (pct > 100 ? 100 : pct);
     double fill_w = (w - 4.4 * sc) * ((double)clamped / 100.0);
     if (fill_w > 1.0) {
+        bool light_bg = stb_color_is_light(bg);
         struct stb_color fill_c = fg;
-        if (state == STB_BAT_CHARGING) fill_c = (struct stb_color){ 90, 224, 140, 255 };
-        else if (state == STB_BAT_ON_AC) fill_c = acc;
-        else if (clamped <= 15) fill_c = (struct stb_color){ 255, 95, 90, 255 };
-        else if (clamped <= 30) fill_c = (struct stb_color){ 255, 198, 88, 255 };
+        if (state == STB_BAT_CHARGING) {
+            fill_c = light_bg
+                ? (struct stb_color){ 22, 148, 72, 255 }
+                : (struct stb_color){ 90, 224, 140, 255 };
+        } else if (state == STB_BAT_ON_AC) {
+            fill_c = acc;
+        } else if (clamped <= 15) {
+            fill_c = light_bg
+                ? (struct stb_color){ 208, 38, 38, 255 }
+                : (struct stb_color){ 255, 95, 90, 255 };
+        } else if (clamped <= 30) {
+            fill_c = light_bg
+                ? (struct stb_color){ 192, 112, 0, 255 }
+                : (struct stb_color){ 255, 198, 88, 255 };
+        }
         fill_rounded_rect(px, bw, bh, x + 2.2 * sc, y + 2.2 * sc, fill_w, h - 4.4 * sc, 1.0 * sc, fill_c);
     }
 }
@@ -846,7 +858,15 @@ static void draw_sun_icon(uint32_t *px, int bw, int bh,
     }
 }
 
-static struct stb_color cpu_tier_color(int tier) {
+static struct stb_color cpu_tier_color(int tier, bool light_bg) {
+    if (light_bg) {
+        switch (tier) {
+        case 3:  return (struct stb_color){ 196, 32, 32, 255 };   /* 75-100%: deep crimson */
+        case 2:  return (struct stb_color){ 180, 102, 0, 255 };   /* 50-74%:  deep amber */
+        case 1:  return (struct stb_color){ 22, 140, 68, 245 };   /* 25-49%:  forest green */
+        default: return (struct stb_color){ 108, 118, 136, 220 }; /* 0-24%:   slate gray */
+        }
+    }
     switch (tier) {
     case 3:  return (struct stb_color){ 255, 98, 92, 255 };   /* 75-100%: coral red */
     case 2:  return (struct stb_color){ 255, 198, 88, 245 };  /* 50-74%:  warm amber */
@@ -856,14 +876,15 @@ static struct stb_color cpu_tier_color(int tier) {
 }
 
 static void draw_cpu_bars(uint32_t *px, int bw, int bh,
-                          double x, double cy, double sc, int tier, struct stb_color fg) {
+                          double x, double cy, double sc, int tier,
+                          struct stb_color fg, bool light_bg) {
     if (tier < 0) tier = 0;
     if (tier > 3) tier = 3;
     const double bar_w = 2.8 * sc;
     const double bar_gap = 1.8 * sc;
     const double base_y = cy + 5.5 * sc;
     const double heights[4] = { 4.5, 7.0, 9.5, 12.0 };
-    struct stb_color active_c = cpu_tier_color(tier);
+    struct stb_color active_c = cpu_tier_color(tier, light_bg);
     struct stb_color idle_c = { fg.r, fg.g, fg.b, 38 };
     for (int i = 0; i < 4; i++) {
         double h = heights[i] * sc;
@@ -1025,6 +1046,7 @@ void stb_renderer_draw_zones(struct stb_renderer *r,
     }
 
     /* 3. LEFT ZONE: Brand glyph + macOS Active App Name + Workspace Pills + Window Title */
+    bool light_bg = stb_color_is_light(cfg->bg_color);
     bool wm_conn = (wm && wm->connected);
     bool ipc_live = (wm_conn && !wm->standalone);
     bool multi_out = (wm_conn && wm->output_len > 1);
@@ -1046,7 +1068,9 @@ void stb_renderer_draw_zones(struct stb_renderer *r,
     else if (multi_out && !focused_out) brand_col = cfg->muted_color;
     draw_brand_glyph(pixels, phys_w, phys_h, lx + 7.0 * scale, cy, scale, brand_col);
     if (wm_conn && wm->has_urgent) {
-        struct stb_color urg_dot = { 255, 152, 72, 240 };
+        struct stb_color urg_dot = light_bg
+            ? (struct stb_color){ 214, 88, 0, 245 }
+            : (struct stb_color){ 255, 152, 72, 240 };
         fill_circle(pixels, phys_w, phys_h,
                     (double)(lx + brand_w) - 4.5 * scale, pill_pad_y + 4.5 * scale,
                     2.5 * scale, urg_dot);
@@ -1117,20 +1141,27 @@ void stb_renderer_draw_zones(struct stb_renderer *r,
                                           (multi_out && !focused_out) ? 20 : 28 };
                 fill_rounded_rect(pixels, phys_w, phys_h, lx, pill_pad_y, pw, pill_h, pill_r, pill_c);
             } else if (wsi->urgent) {
-                struct stb_color urg_c = { 255, 168, 76, 42 };
+                struct stb_color urg_c = light_bg
+                    ? (struct stb_color){ 214, 98, 0, 38 }
+                    : (struct stb_color){ 255, 168, 76, 42 };
                 fill_rounded_rect(pixels, phys_w, phys_h, lx, pill_pad_y, pw, pill_h, pill_r, urg_c);
             } else if (hover_idx >= 0 && hover_idx == ws_hit) {
                 fill_rounded_rect(pixels, phys_w, phys_h, lx, pill_pad_y, pw, pill_h, pill_r, cfg->hover_color);
             }
 
             int tx = lx + (int)llround(7.0 * scale);
+            struct stb_color urg_fg = light_bg
+                ? (struct stb_color){ 180, 72, 0, 255 }
+                : (struct stb_color){ 255, 184, 96, 255 };
             struct stb_color ws_fg = wsi->active
                 ? ((multi_out && focused_out) ? cfg->accent_color
                    : ((multi_out && !focused_out) ? cfg->muted_color : cfg->fg_color))
-                : (wsi->urgent ? (struct stb_color){ 255, 184, 96, 255 } : cfg->muted_color);
+                : (wsi->urgent ? urg_fg : cfg->muted_color);
             draw_text(r, pixels, phys_w, phys_h, tx, baseline, num, wsi->active, ws_fg, lx + pw);
             if (wsi->urgent && !wsi->active) {
-                struct stb_color urg_dot = { 255, 152, 72, 240 };
+                struct stb_color urg_dot = light_bg
+                    ? (struct stb_color){ 214, 88, 0, 245 }
+                    : (struct stb_color){ 255, 152, 72, 240 };
                 fill_circle(pixels, phys_w, phys_h,
                             (double)(lx + pw) - 4.0 * scale, pill_pad_y + 4.5 * scale,
                             2.0 * scale, urg_dot);
@@ -1286,6 +1317,14 @@ right_zone:
         kb_w = measure_text(r, wm->kb_layout, false) + kb_pad * 2;
     }
 
+    char sp_str[24] = { 0 };
+    int sp_pad = (int)llround(7.0 * scale);
+    int sp_w = 0;
+    if (wm && wm->connected && wm->scratchpad_count > 0) {
+        snprintf(sp_str, sizeof(sp_str), "SP %d", wm->scratchpad_count);
+        sp_w = measure_text(r, sp_str, true) + sp_pad * 2;
+    }
+
     const char *mode_tag = NULL;
     struct stb_color mode_bc = { 0, 0, 0, 0 };
     struct stb_color mode_fc = { 0, 0, 0, 0 };
@@ -1295,24 +1334,33 @@ right_zone:
         (wm->focused_sticky || wm->focused_floating || wm->focused_maximized)) {
         if (wm->focused_sticky) {
             mode_tag = "PiP";
-            mode_bc = (struct stb_color){ 255, 194, 90, 44 };
-            mode_fc = (struct stb_color){ 255, 204, 110, 255 };
+            mode_bc = light_bg
+                ? (struct stb_color){ 196, 118, 0, 38 }
+                : (struct stb_color){ 255, 194, 90, 44 };
+            mode_fc = light_bg
+                ? (struct stb_color){ 148, 78, 0, 255 }
+                : (struct stb_color){ 255, 204, 110, 255 };
         } else if (wm->focused_floating) {
             mode_tag = "Float";
-            mode_bc = (struct stb_color){ 127, 200, 255, 40 };
+            mode_bc = (struct stb_color){ cfg->accent_color.r, cfg->accent_color.g,
+                                          cfg->accent_color.b, light_bg ? 36 : 40 };
             mode_fc = cfg->accent_color;
         } else {
             mode_tag = "Max";
-            mode_bc = (struct stb_color){ 130, 226, 168, 42 };
-            mode_fc = (struct stb_color){ 130, 232, 170, 255 };
+            mode_bc = light_bg
+                ? (struct stb_color){ 22, 138, 68, 36 }
+                : (struct stb_color){ 130, 226, 168, 42 };
+            mode_fc = light_bg
+                ? (struct stb_color){ 16, 108, 52, 255 }
+                : (struct stb_color){ 130, 232, 170, 255 };
         }
         mode_w = measure_text(r, mode_tag, true) + mode_pad * 2;
     }
 
-    /* Priority budget allocation: PiP/Float/Max mode badge & status_file are prioritized
+    /* Priority budget allocation: PiP/Float/Max mode badge, scratchpad & status_file are prioritized
      * ahead of low-priority telemetry (RAM/CPU/output) so narrow bars never starve them. */
     int avail = (rx - min_rx) - 1;
-    bool fit_mode = false, fit_st = false, fit_mic = false, fit_bat = false;
+    bool fit_mode = false, fit_sp = false, fit_st = false, fit_mic = false, fit_bat = false;
     bool fit_vol = false, fit_net = false, fit_bri = false, fit_kb = false;
     bool fit_cpu = false, fit_ram = false, fit_out = false;
     int placed = 0;
@@ -1330,6 +1378,7 @@ right_zone:
     } while (0)
 
     TRY_ALLOC_ITEM(fit_mode, mode_w, sm_gap);
+    TRY_ALLOC_ITEM(fit_sp,   sp_w,   sm_gap);
     TRY_ALLOC_ITEM(fit_st,   st_w,   sm_gap);
     TRY_ALLOC_ITEM(fit_mic,  mic_w,  sm_gap);
     TRY_ALLOC_ITEM(fit_bat,  bat_w,  sm_gap);
@@ -1355,11 +1404,15 @@ right_zone:
         }
         struct stb_color btxt = cfg->fg_color;
         if (sys->bat_state == STB_BAT_CHARGING) {
-            btxt = (struct stb_color){ 120, 232, 160, 255 };
+            btxt = light_bg
+                ? (struct stb_color){ 16, 116, 56, 255 }
+                : (struct stb_color){ 120, 232, 160, 255 };
         } else if (sys->bat_state == STB_BAT_ON_AC) {
             btxt = cfg->accent_color;
         } else if (sys->bat_pct <= 15) {
-            btxt = (struct stb_color){ 255, 110, 105, 255 };
+            btxt = light_bg
+                ? (struct stb_color){ 186, 28, 28, 255 }
+                : (struct stb_color){ 255, 110, 105, 255 };
         }
         draw_battery_icon(pixels, phys_w, phys_h, (double)(rx + bat_pad), cy, scale,
                           sys->bat_pct, sys->bat_state,
@@ -1389,8 +1442,12 @@ right_zone:
         rx -= mic_w;
         int mic_hit = out_hit_count ? *out_hit_count : -1;
         bool mic_hov = (hover_idx >= 0 && hover_idx == mic_hit);
-        struct stb_color mbg = { 255, 95, 90, mic_hov ? 64 : 40 };
-        struct stb_color mfg = { 255, 118, 112, 255 };
+        struct stb_color mbg = light_bg
+            ? (struct stb_color){ 208, 38, 38, mic_hov ? 56 : 34 }
+            : (struct stb_color){ 255, 95, 90, mic_hov ? 64 : 40 };
+        struct stb_color mfg = light_bg
+            ? (struct stb_color){ 178, 24, 24, 255 }
+            : (struct stb_color){ 255, 118, 112, 255 };
         fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y + 1.0 * scale,
                           mic_w, pill_h - 2.0 * scale, 4.0 * scale, mbg);
         draw_text(r, pixels, phys_w, phys_h, rx + mic_pad, baseline, mic_str, true, mfg, phys_w);
@@ -1426,8 +1483,10 @@ right_zone:
             add_hitbox(out_hits, out_hit_count, scale, STB_HIT_NET, 0, rx, rx + net_w);
         }
         struct stb_color dc = net_online
-            ? (struct stb_color){ 90, 224, 140, 230 }
-            : (struct stb_color){ 160, 165, 180, 140 };
+            ? (light_bg ? (struct stb_color){ 22, 148, 72, 240 }
+                        : (struct stb_color){ 90, 224, 140, 230 })
+            : (light_bg ? (struct stb_color){ 120, 128, 144, 160 }
+                        : (struct stb_color){ 160, 165, 180, 140 });
         fill_circle(pixels, phys_w, phys_h, (double)(rx + net_pad) + 3.0 * scale, cy, 2.8 * scale, dc);
         draw_text(r, pixels, phys_w, phys_h, rx + net_pad + net_dot_w, baseline, nstr, false,
                   net_online ? cfg->fg_color : cfg->muted_color, phys_w);
@@ -1458,24 +1517,33 @@ right_zone:
             fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y, cpu_w, pill_h,
                               pill_r, cfg->hover_color);
         }
-        struct stb_color cc = (sys->cpu_tier >= 2) ? cpu_tier_color(sys->cpu_tier) : cfg->muted_color;
+        struct stb_color cc = (sys->cpu_tier >= 2) ? cpu_tier_color(sys->cpu_tier, light_bg) : cfg->muted_color;
         draw_text(r, pixels, phys_w, phys_h, rx + cpu_pad, baseline, cstr, false, cc, phys_w);
         draw_cpu_bars(pixels, phys_w, phys_h,
-                      (double)(rx + cpu_pad + cpu_tw + cpu_bars_gap), cy, scale, sys->cpu_tier, cfg->fg_color);
+                      (double)(rx + cpu_pad + cpu_tw + cpu_bars_gap), cy, scale,
+                      sys->cpu_tier, cfg->fg_color, light_bg);
         add_hitbox(out_hits, out_hit_count, scale, STB_HIT_CPU, 0, rx, rx + cpu_w);
         rx -= sm_gap;
     }
 
-    /* 4e1. Optional active output / scale indicator (from wls-wm IPC get-state) */
+    /* 4e1. Optional clickable active output / scale indicator (from wls-wm IPC get-state) */
     if (fit_out && rx - out_w > min_rx) {
         rx -= out_w;
+        int out_hit = out_hit_count ? *out_hit_count : -1;
         struct stb_color obg = (multi_out && focused_out)
             ? (struct stb_color){ cfg->accent_color.r, cfg->accent_color.g, cfg->accent_color.b, 28 }
             : (struct stb_color){ cfg->fg_color.r, cfg->fg_color.g, cfg->fg_color.b, 18 };
         fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y + 1.0 * scale,
                           out_w, pill_h - 2.0 * scale, 4.0 * scale, obg);
+        if (ipc_live && hover_idx >= 0 && hover_idx == out_hit) {
+            fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y,
+                              out_w, pill_h, pill_r, cfg->hover_color);
+        }
         draw_text(r, pixels, phys_w, phys_h, rx + out_pad, baseline, out_str, false,
                   (multi_out && focused_out) ? cfg->accent_color : cfg->muted_color, phys_w);
+        if (ipc_live) {
+            add_hitbox(out_hits, out_hit_count, scale, STB_HIT_OUTPUT, 0, rx, rx + out_w);
+        }
         rx -= sm_gap;
     }
 
@@ -1514,6 +1582,26 @@ right_zone:
                   cfg->fg_color, phys_w);
         if (kb_clickable) {
             add_hitbox(out_hits, out_hit_count, scale, STB_HIT_KB_LAYOUT, 0, rx, rx + kb_w);
+        }
+        rx -= sm_gap;
+    }
+
+    /* 4g1. Optional clickable scratchpad badge (shown when scratchpad_count > 0) */
+    if (fit_sp && sp_str[0] != '\0' && rx - sp_w > min_rx) {
+        rx -= sp_w;
+        int sp_hit = out_hit_count ? *out_hit_count : -1;
+        bool sp_hov = (ipc_live && hover_idx >= 0 && hover_idx == sp_hit);
+        struct stb_color sp_bc = light_bg
+            ? (struct stb_color){ 110, 72, 196, sp_hov ? 56 : 34 }
+            : (struct stb_color){ 176, 148, 255, sp_hov ? 64 : 40 };
+        struct stb_color sp_fc = light_bg
+            ? (struct stb_color){ 92, 52, 178, 255 }
+            : (struct stb_color){ 196, 174, 255, 255 };
+        fill_rounded_rect(pixels, phys_w, phys_h, rx, pill_pad_y + 1.0 * scale,
+                          sp_w, pill_h - 2.0 * scale, 4.0 * scale, sp_bc);
+        draw_text(r, pixels, phys_w, phys_h, rx + sp_pad, baseline, sp_str, true, sp_fc, phys_w);
+        if (ipc_live) {
+            add_hitbox(out_hits, out_hit_count, scale, STB_HIT_SCRATCHPAD, 0, rx, rx + sp_w);
         }
         rx -= sm_gap;
     }

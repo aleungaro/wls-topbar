@@ -3,22 +3,24 @@
 # Streams MPRIS track info via playerctl and writes atomically to status_file.
 set -eu
 
+RUNTIME_BASE="${XDG_RUNTIME_DIR:-/tmp/wls-topbar-$(id -u)}"
 if [ -n "${WLS_STATUS_FILE:-}" ]; then
     OUT_FILE="$WLS_STATUS_FILE"
-elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then
-    OUT_FILE="${XDG_RUNTIME_DIR}/wls-status.txt"
 else
-    OUT_FILE="/tmp/wls-status-$(id -u).txt"
+    OUT_FILE="${RUNTIME_BASE}/wls-topbar/status.txt"
 fi
 ONCE=0
 CUR_TMP=""
+PLAYERCTL_PID=""
+FIFO_DIR=""
+CLEANED=0
 
 usage() {
     cat <<'EOF'
 Usage: wls-status-media.sh [-o|--output PATH] [--once] [-h|--help]
 
 Writes compact media playback status from playerctl to wls-topbar's status_file.
-Default output path: ${WLS_STATUS_FILE:-${XDG_RUNTIME_DIR}/wls-status.txt} (or /tmp/wls-status-<uid>.txt)
+Default output path: ${WLS_STATUS_FILE:-${XDG_RUNTIME_DIR:-/tmp/wls-topbar-<uid>}/wls-topbar/status.txt}
 EOF
 }
 
@@ -56,9 +58,25 @@ cleanup_tmp() {
     fi
 }
 
+ensure_dir() {
+    d="$1"
+    if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -z "${WLS_STATUS_FILE:-}" ]; then
+        mkdir -p -- "$RUNTIME_BASE"
+        chmod 700 -- "$RUNTIME_BASE" 2>/dev/null || true
+    fi
+    if [ ! -d "$d" ]; then
+        mkdir -p -- "$d"
+    fi
+    case "$d" in
+        */wls-topbar|*/wls-topbar-*)
+            chmod 700 -- "$d" 2>/dev/null || true
+            ;;
+    esac
+}
+
 write_status() {
     dir=$(dirname -- "$OUT_FILE")
-    mkdir -p -- "$dir"
+    ensure_dir "$dir"
     CUR_TMP=$(mktemp "$dir/.wls-status.XXXXXX")
     if [ -n "$1" ]; then
         if ! printf '%s\n' "$1" > "$CUR_TMP"; then
@@ -118,10 +136,35 @@ EOF
     exit 0
 fi
 
-trap 'cleanup_tmp; write_status ""; exit 0' INT TERM HUP
-trap 'cleanup_tmp' EXIT
+cleanup_stream() {
+    [ "$CLEANED" -eq 0 ] || return 0
+    CLEANED=1
+    if [ -n "${PLAYERCTL_PID:-}" ]; then
+        kill "$PLAYERCTL_PID" 2>/dev/null || true
+        wait "$PLAYERCTL_PID" 2>/dev/null || true
+        PLAYERCTL_PID=""
+    fi
+    cleanup_tmp
+    if [ -n "${FIFO_DIR:-}" ]; then
+        rm -rf -- "$FIFO_DIR"
+        FIFO_DIR=""
+    fi
+    write_status "" || true
+}
 
-playerctl --follow metadata --format "$FMT" 2>/dev/null | \
+OUT_DIR=$(dirname -- "$OUT_FILE")
+ensure_dir "$OUT_DIR"
+FIFO_DIR=$(mktemp -d "$OUT_DIR/.wls-media.XXXXXX")
+chmod 700 -- "$FIFO_DIR"
+FIFO_PATH="${FIFO_DIR}/stream.fifo"
+mkfifo -m 600 -- "$FIFO_PATH"
+
+trap 'cleanup_stream; exit 0' INT TERM HUP
+trap 'cleanup_stream' EXIT
+
+playerctl --follow metadata --format "$FMT" > "$FIFO_PATH" 2>/dev/null &
+PLAYERCTL_PID=$!
+
 while IFS="$US" read -r st ar ti; do
     write_status "$(format_line "${st:-}" "${ar:-}" "${ti:-}")"
-done
+done < "$FIFO_PATH"

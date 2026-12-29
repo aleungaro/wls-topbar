@@ -1268,9 +1268,276 @@ static void test_ipc_edge_cases_and_async_wpctl(void) {
     printf("[PASS] wls-topbar fragmented/oversized IPC, send disconnect, async wpctl & netlink debounce tests\n");
 }
 
+static void test_v014_waves123(void) {
+    /* 1. One-shot wall-clock-aligned timer helper */
+    struct stb_config cfg;
+    stb_config_init_defaults(&cfg);
+    cfg.cpu_interval = 7;
+    assert(stb_effective_poll_interval(&cfg, false) == 7);
+    assert(stb_effective_poll_interval(&cfg, true) == 1);
+
+    cfg.show_cpu = false;
+    cfg.show_ram = false;
+    cfg.show_battery = false;
+    cfg.show_brightness = false;
+    cfg.show_volume = false;
+    cfg.show_mic = false;
+    cfg.show_net = false;
+    assert(stb_effective_poll_interval(&cfg, false) == 60);
+    assert(stb_effective_poll_interval(&cfg, true) == 1);
+
+    struct timespec now, d;
+    /* cpu_interval = 7 at :56.000 -> 4.000s to :00 boundary */
+    now = (struct timespec){ .tv_sec = 100 * 60 + 56, .tv_nsec = 0 };
+    stb_compute_next_timer_delay(&now, false, 7, &d);
+    assert(d.tv_sec == 4 && d.tv_nsec == 0);
+
+    /* cpu_interval = 7 at :00.000 -> 7.000s */
+    now = (struct timespec){ .tv_sec = 100 * 60 + 0, .tv_nsec = 0 };
+    stb_compute_next_timer_delay(&now, false, 7, &d);
+    assert(d.tv_sec == 7 && d.tv_nsec == 0);
+
+    /* cpu_interval = 45 at :45.250 -> 14.750s to :00 boundary */
+    now = (struct timespec){ .tv_sec = 100 * 60 + 45, .tv_nsec = 250000000L };
+    stb_compute_next_timer_delay(&now, false, 45, &d);
+    assert(d.tv_sec == 14 && d.tv_nsec == 750000000L);
+
+    /* cpu_interval = 59 at :59.500 -> 0.500s to :00 boundary */
+    now = (struct timespec){ .tv_sec = 100 * 60 + 59, .tv_nsec = 500000000L };
+    stb_compute_next_timer_delay(&now, false, 59, &d);
+    assert(d.tv_sec == 0 && d.tv_nsec == 500000000L);
+
+    /* All probes off (60s) at :23.400 -> 36.600s to :00 boundary */
+    now = (struct timespec){ .tv_sec = 100 * 60 + 23, .tv_nsec = 400000000L };
+    stb_compute_next_timer_delay(&now, false, 60, &d);
+    assert(d.tv_sec == 36 && d.tv_nsec == 600000000L);
+
+    /* show_seconds = true at :00.200 -> 0.800s */
+    now = (struct timespec){ .tv_sec = 100 * 60 + 0, .tv_nsec = 200000000L };
+    stb_compute_next_timer_delay(&now, true, 1, &d);
+    assert(d.tv_sec == 0 && d.tv_nsec == 800000000L);
+
+    /* 2. Battery empty-bay skip + USB-C PD AC charger recognition */
+    char ps_dir[256], bat0[300], bat1[300], devbat[300], usbpd[300], pbuf[350];
+    make_tmp_path(ps_dir, sizeof(ps_dir), "mock_ps");
+    assert(mkdir(ps_dir, 0755) == 0);
+
+    /* Empty BAT0 (no capacity file) */
+    snprintf(bat0, sizeof(bat0), "%s/00_BAT0", ps_dir);
+    assert(mkdir(bat0, 0755) == 0);
+    snprintf(pbuf, sizeof(pbuf), "%s/type", bat0);
+    write_file_str(pbuf, "Battery\n");
+
+    /* Peripheral HID battery (scope=Device) */
+    snprintf(devbat, sizeof(devbat), "%s/01_hid_bat", ps_dir);
+    assert(mkdir(devbat, 0755) == 0);
+    snprintf(pbuf, sizeof(pbuf), "%s/type", devbat);
+    write_file_str(pbuf, "Battery\n");
+    snprintf(pbuf, sizeof(pbuf), "%s/scope", devbat);
+    write_file_str(pbuf, "Device\n");
+    snprintf(pbuf, sizeof(pbuf), "%s/capacity", devbat);
+    write_file_str(pbuf, "99\n");
+
+    /* Active BAT1 with readable capacity */
+    snprintf(bat1, sizeof(bat1), "%s/02_BAT1", ps_dir);
+    assert(mkdir(bat1, 0755) == 0);
+    snprintf(pbuf, sizeof(pbuf), "%s/type", bat1);
+    write_file_str(pbuf, "Battery\n");
+    snprintf(pbuf, sizeof(pbuf), "%s/capacity", bat1);
+    write_file_str(pbuf, "78\n");
+
+    /* USB-C PD charger (type = USB_PD) */
+    snprintf(usbpd, sizeof(usbpd), "%s/03_ucsi_pd", ps_dir);
+    assert(mkdir(usbpd, 0755) == 0);
+    snprintf(pbuf, sizeof(pbuf), "%s/type", usbpd);
+    write_file_str(pbuf, "USB_PD\n");
+    snprintf(pbuf, sizeof(pbuf), "%s/online", usbpd);
+    write_file_str(pbuf, "1\n");
+
+    struct stb_sysinfo psi;
+    memset(&psi, 0, sizeof(psi));
+    psi.vol_fd = -1; psi.vol_pid = -1;
+    psi.bri_fd = -1; psi.bri_pid = -1;
+    psi.netlink_fd = -1;
+    stb_sysinfo_test_scan_power_supply(&psi, ps_dir);
+    assert(strcmp(psi.bat_name, "02_BAT1") == 0);
+    assert(psi.mains_count == 1 && strcmp(psi.mains_names[0], "03_ucsi_pd") == 0);
+    assert(strcmp(psi.mains_name, "03_ucsi_pd") == 0);
+
+    /* Clean up mock sysfs */
+    snprintf(pbuf, sizeof(pbuf), "%s/type", bat0); unlink(pbuf); rmdir(bat0);
+    snprintf(pbuf, sizeof(pbuf), "%s/type", devbat); unlink(pbuf);
+    snprintf(pbuf, sizeof(pbuf), "%s/scope", devbat); unlink(pbuf);
+    snprintf(pbuf, sizeof(pbuf), "%s/capacity", devbat); unlink(pbuf); rmdir(devbat);
+    snprintf(pbuf, sizeof(pbuf), "%s/type", bat1); unlink(pbuf);
+    snprintf(pbuf, sizeof(pbuf), "%s/capacity", bat1); unlink(pbuf); rmdir(bat1);
+    snprintf(pbuf, sizeof(pbuf), "%s/type", usbpd); unlink(pbuf);
+    snprintf(pbuf, sizeof(pbuf), "%s/online", usbpd); unlink(pbuf); rmdir(usbpd);
+    rmdir(ps_dir);
+
+    /* 3. parse_wpctl_output / parse_wpctl_mic_output nan/inf/extreme guards */
+    assert(stb_sysinfo_test_parse_wpctl(&psi, "Volume: 0.72\n"));
+    assert(psi.has_volume && psi.vol_pct == 72 && !psi.vol_muted);
+    assert(stb_sysinfo_test_parse_wpctl(&psi, "Volume: nan\n"));
+    assert(!psi.has_volume && psi.vol_pct == 0);
+    assert(stb_sysinfo_test_parse_wpctl(&psi, "Volume: 0.50\n"));
+    assert(stb_sysinfo_test_parse_wpctl(&psi, "Volume: inf\n"));
+    assert(!psi.has_volume);
+    assert(stb_sysinfo_test_parse_wpctl(&psi, "Volume: 0.50\n"));
+    assert(stb_sysinfo_test_parse_wpctl(&psi, "Volume: -inf [MUTED]\n"));
+    assert(!psi.has_volume);
+    assert(stb_sysinfo_test_parse_wpctl(&psi, "Volume: 1e30\n"));
+    assert(psi.has_volume && psi.vol_pct == 150);
+
+    assert(stb_sysinfo_test_parse_wpctl_mic(&psi, "Volume: 1.00 [MUTED]\n"));
+    assert(psi.has_mic && psi.mic_muted);
+    assert(stb_sysinfo_test_parse_wpctl_mic(&psi, "Volume: NaN [MUTED]\n"));
+    assert(!psi.has_mic && !psi.mic_muted);
+    assert(stb_sysinfo_test_parse_wpctl_mic(&psi, "Volume: 1.00 [MUTED]\n"));
+    assert(stb_sysinfo_test_parse_wpctl_mic(&psi, "Volume: inf [MUTED]\n"));
+    assert(!psi.has_mic && !psi.mic_muted);
+
+    /* 4. ext-workspace-v1 2D (coord_x, coord_y) sorting & numeric tie-breaker */
+    struct stb_wl_wm *wlwm = stb_wl_wm_create(NULL, NULL);
+    assert(wlwm != NULL);
+    stb_wl_wm_test_set_ws_xy(wlwm, 0, "3", 0, true, 0, 20);
+    stb_wl_wm_test_set_ws_xy(wlwm, 1, "2", EXT_WORKSPACE_HANDLE_V1_STATE_ACTIVE, true, 0, 10);
+    stb_wl_wm_test_set_ws_xy(wlwm, 2, "10", 0, true, 0, 10); /* Same (0,10) -> numeric tie-break: 2 < 10 */
+    stb_wl_wm_test_set_ws_xy(wlwm, 3, "1", 0, true, 0, 0);
+    stb_wl_wm_test_rebuild(wlwm);
+    const struct stb_wm_state *wst = stb_wl_wm_state(wlwm);
+    assert(wst->ws_len == 4);
+    /* Order should be: (0,0) "1", (0,10) "2" [active], (0,10) "10", (0,20) "3" */
+    assert(wst->workspace_index == 1);
+    assert(!wst->workspaces[0].active && wst->workspaces[1].active &&
+           !wst->workspaces[2].active && !wst->workspaces[3].active);
+    /* Toplevel cap raised to 256: slot 200 works cleanly */
+    stb_wl_wm_test_set_toplevel(wlwm, 200, "wls-term", "slot-200", true, false, false);
+    stb_wl_wm_test_rebuild(wlwm);
+    assert(wst->has_focused && strcmp(wst->focused_title, "slot-200") == 0);
+    stb_wl_wm_destroy(wlwm);
+
+    /* 5. scratchpad_count IPC parsing + clickable STB_HIT_SCRATCHPAD & STB_HIT_OUTPUT hitboxes */
+    const char *sp_json =
+        "{\"type\":\"state\",\"scratchpad_count\":3,"
+        "\"output\":{\"name\":\"DP-1\",\"width\":1920,\"height\":1080,\"scale\":1.0,\"hz\":60},"
+        "\"workspace_index\":0,\"workspace_count\":1,"
+        "\"workspaces\":[{\"index\":0,\"active\":true,\"columns\":1,\"focused_column\":0}]}";
+    struct stb_wm_state sp_st;
+    memset(&sp_st, 0, sizeof(sp_st));
+    assert(stb_ipc_parse_state_json(sp_json, &sp_st));
+    assert(sp_st.scratchpad_count == 3);
+    assert(!stb_ipc_parse_state_json(sp_json, &sp_st));
+
+    stb_config_free(&cfg);
+    stb_config_init_defaults(&cfg);
+    cfg.show_output = true;
+    /* Light theme colors for light-mode rendering check */
+    cfg.bg_color = (struct stb_color){ 0xF4, 0xF6, 0xFA, 0xE8 };
+    cfg.fg_color = (struct stb_color){ 0x1A, 0x1E, 0x28, 0xFF };
+    cfg.hover_color = (struct stb_color){ 0x00, 0x00, 0x00, 0x18 };
+    struct stb_renderer *r = stb_renderer_create(&cfg);
+    assert(r != NULL);
+    const int pw = 1280, ph = 30;
+    uint32_t *px = calloc((size_t)pw * (size_t)ph, sizeof(uint32_t));
+    assert(px != NULL);
+    struct stb_hitbox hits[STB_MAX_HITBOXES];
+    int hcnt = 0;
+    stb_renderer_draw(r, px, pw, ph, 1.0, &cfg, &sp_st, &psi, "12:00",
+                      false, false, -1, hits, &hcnt);
+    bool saw_sp = false, saw_out = false;
+    for (int i = 0; i < hcnt; i++) {
+        if (hits[i].kind == STB_HIT_SCRATCHPAD) saw_sp = true;
+        if (hits[i].kind == STB_HIT_OUTPUT) saw_out = true;
+    }
+    assert(saw_sp && saw_out);
+    free(px);
+    stb_renderer_destroy(r);
+
+    /* 6. Theme auto-load, unknown-key tolerance, hover derivation, theme=none, ~/ font & $XDG_RUNTIME_DIR status_file */
+    char wls_dir[256], auto_theme[300], user_cfg[256];
+    make_tmp_path(wls_dir, sizeof(wls_dir), "wls");
+    assert(mkdir(wls_dir, 0755) == 0);
+    snprintf(auto_theme, sizeof(auto_theme), "%s/theme.conf", wls_dir);
+    write_file_str(auto_theme,
+        "# Light suite theme with extra wls-term/wls-wm tokens\n"
+        "BG = #F4F6FA # inline comment\n"
+        "Fg = #1A1E28\n"
+        "accent = #0066CC\n"
+        "muted = #5C6678\n"
+        "border = #D0D7E2\n"
+        "selection_bg = #CCE0FF\n"
+        "cursor_color = #1A1E28\n");
+
+    make_tmp_path(user_cfg, sizeof(user_cfg), "user_autoload.conf");
+    write_file_str(user_cfg,
+        "height = 32\n"
+        "font = ~/myfonts/Sans.ttf\n"
+        "font_bold = ~/myfonts/Sans-Bold.ttf\n"
+        "status_file = $XDG_RUNTIME_DIR/wls-topbar/status.txt\n");
+
+    const char *old_home = getenv("HOME");
+    char saved_home[256] = { 0 };
+    if (old_home) snprintf(saved_home, sizeof(saved_home), "%s", old_home);
+    const char *old_rt = getenv("XDG_RUNTIME_DIR");
+    char saved_rt[256] = { 0 };
+    if (old_rt) snprintf(saved_rt, sizeof(saved_rt), "%s", old_rt);
+
+    setenv("HOME", "/tmp/fakehome_v014", 1);
+    setenv("XDG_RUNTIME_DIR", "/tmp/fakert_v014", 1);
+
+    stb_config_free(&cfg);
+    stb_config_init_defaults(&cfg);
+    assert(stb_config_load_file(&cfg, user_cfg));
+    /* Auto-loaded light theme + derived dark hover_color #00000018 */
+    assert(cfg.bg_color.r == 0xF4 && cfg.bg_color.g == 0xF6 &&
+           cfg.bg_color.b == 0xFA && cfg.bg_color.a == 0xE8);
+    assert(cfg.fg_color.r == 0x1A && cfg.fg_color.g == 0x1E && cfg.fg_color.b == 0x28);
+    assert(cfg.hover_color.r == 0x00 && cfg.hover_color.g == 0x00 &&
+           cfg.hover_color.b == 0x00 && cfg.hover_color.a == 0x18);
+    /* ~/ font & font_bold expansion + $XDG_RUNTIME_DIR status_file expansion */
+    assert(cfg.font_path && strcmp(cfg.font_path, "/tmp/fakehome_v014/myfonts/Sans.ttf") == 0);
+    assert(cfg.font_bold_path && strcmp(cfg.font_bold_path, "/tmp/fakehome_v014/myfonts/Sans-Bold.ttf") == 0);
+    assert(cfg.status_file && strcmp(cfg.status_file, "/tmp/fakert_v014/wls-topbar/status.txt") == 0);
+
+    /* Explicit hover_color override preserved even on light bg */
+    write_file_str(user_cfg, "hover_color = #11223344\n");
+    assert(stb_config_load_file(&cfg, user_cfg));
+    assert(cfg.bg_color.r == 0xF4);
+    assert(cfg.hover_color.r == 0x11 && cfg.hover_color.g == 0x22 &&
+           cfg.hover_color.b == 0x33 && cfg.hover_color.a == 0x44);
+
+    /* theme = none disables auto-loaded shared theme & derives dark-bg hover #FFFFFF18 */
+    write_file_str(user_cfg, "theme = none\n");
+    assert(stb_config_load_file(&cfg, user_cfg));
+    assert(cfg.bg_color.r == 0x14 && cfg.bg_color.g == 0x17 && cfg.bg_color.b == 0x1E);
+    assert(cfg.hover_color.r == 0xFF && cfg.hover_color.g == 0xFF &&
+           cfg.hover_color.b == 0xFF && cfg.hover_color.a == 0x18);
+
+    /* Status file UID check: regular file owned by current euid reads cleanly; /etc/hosts (uid 0) rejected if non-root */
+    if (geteuid() != 0 && access("/etc/hosts", R_OK) == 0) {
+        char foreign_buf[65] = "keep";
+        (void)stb_read_status_file("/etc/hosts", foreign_buf, sizeof(foreign_buf));
+        assert(foreign_buf[0] == '\0');
+    }
+
+    if (saved_home[0] != '\0') setenv("HOME", saved_home, 1);
+    else unsetenv("HOME");
+    if (saved_rt[0] != '\0') setenv("XDG_RUNTIME_DIR", saved_rt, 1);
+    else unsetenv("XDG_RUNTIME_DIR");
+
+    unlink(user_cfg);
+    unlink(auto_theme);
+    rmdir(wls_dir);
+    stb_config_free(&cfg);
+
+    printf("[PASS] wls-topbar v0.14.0 timer alignment, battery/USB-PD, wpctl nan/inf, 2D ws, scratchpad/output, theme & path expansion\n");
+}
+
 int main(void) {
     snprintf(g_tmp_dir, sizeof(g_tmp_dir), "/tmp/wls_topbar_test_XXXXXX");
     assert(mkdtemp(g_tmp_dir) != NULL);
+    setenv("XDG_CONFIG_HOME", g_tmp_dir, 1);
 
     test_config_parser();
     test_ipc_json_parser();
@@ -1283,6 +1550,7 @@ int main(void) {
     test_wl_wm_standalone_state();
     test_theme_include_and_multi_output();
     test_ipc_edge_cases_and_async_wpctl();
+    test_v014_waves123();
 
     rmdir(g_tmp_dir);
     printf("All wls-topbar v%s tests passed!\n", WLS_TOPBAR_VERSION);

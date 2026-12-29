@@ -1,4 +1,4 @@
-.TH WLS-TOPBAR 1 "2026-12-27" "wls-topbar 0.13.0" "User Commands"
+.TH WLS-TOPBAR 1 "2026-12-29" "wls-topbar 0.14.0" "User Commands"
 .SH NAME
 wls-topbar \- Wayland Simple Topbar (minimal macOS-inspired Wayland top bar)
 .SH SYNOPSIS
@@ -8,7 +8,7 @@ wls-topbar \- Wayland Simple Topbar (minimal macOS-inspired Wayland top bar)
 .RI [ \-o | \-\-output " " NAME ]
 .RI [ \-\-standalone ]
 .RI [ \-\-check\-config ]
-.RI [ \-v | \-\-version ]
+.RI [ \-v | \-V | \-\-version ]
 .RI [ \-h | \-\-help ]
 .SH DESCRIPTION
 .B wls-topbar
@@ -44,8 +44,10 @@ using \fBWLS_WM_SOCKET\fR or automatic socket discovery.
 .TP
 .BR \-o ", " \-\-output " " \fINAME\fR
 Target a specific Wayland output by name (for example \fBDP-1\fR or
-\fBeDP-1\fR). Overrides the \fBoutput\fR configuration key. If the requested
-output is not connected yet, \fBwls-topbar\fR waits for hotplug.
+\fBeDP-1\fR). Overrides the \fBoutput\fR configuration key and bypasses the
+single-instance \fBflock\fR(2) lock so dedicated per-output bars may be launched
+explicitly. If the requested output is not connected yet, \fBwls-topbar\fR waits
+for hotplug.
 .TP
 .BR \-\-standalone
 Disable \fBwls-wm\fR IPC connection attempts and use standard Wayland protocols
@@ -56,11 +58,11 @@ workspace and window-title state. Equivalent to setting \fBipc = false\fR.
 Validate the selected configuration file (or built-in defaults if none exists)
 and exit \fB0\fR on success or \fB1\fR on error without connecting to Wayland.
 .TP
-.BR \-v ", " \-\-version
+.BR \-v ", " \-V ", " \-\-version
 Print version string and exit.
 .TP
 .BR \-h ", " \-\-help
-Print usage summary to standard error and exit.
+Print usage summary to standard output and exit.
 .SH WIDGETS
 .TP
 .B Brand mark (left)
@@ -78,13 +80,14 @@ workspace.
 Centered date and time formatted with \fBstrftime\fR(3) via \fBclock_format\fR.
 .TP
 .B System tray gadgets (right)
-Optional clickable \fBkb_layout\fR pill, optional \fBinotify\fR-watched
-\fBstatus_file\fR pill, 4-bar CPU micro-meter, RAM usage, network status
-(Wi-Fi/Ethernet/VPN), battery status (percentage, AC state, ETA, and Watts),
-backlight brightness (\fI/sys/class/backlight/*\fR, automatically hidden when
-no backlight device exists), PipeWire/WirePlumber volume status, and an
-auto-hidden \fBMic Off\fR badge shown only when the default audio source is
-muted.
+Optional clickable scratchpad badge (\fBSP N\fR when \fBwls-wm\fR reports
+hidden scratchpad windows), optional clickable \fBkb_layout\fR pill, optional
+\fBinotify\fR-watched \fBstatus_file\fR pill, optional clickable \fBshow_output\fR
+pill, 4-bar CPU micro-meter, RAM usage, network status (Wi-Fi/Ethernet/VPN),
+battery status (percentage, AC/USB-C PD state, ETA, and Watts), backlight
+brightness (\fI/sys/class/backlight/*\fR, automatically hidden when no backlight
+device exists), PipeWire/WirePlumber volume status, and an auto-hidden
+\fBMic Off\fR badge shown only when the default audio source is muted.
 .SH INTERACTIONS
 .TP
 .B Brand mark
@@ -98,12 +101,19 @@ Left-click centers the focused column; middle-click closes the focused window.
 Left-click focuses the clicked workspace; scroll switches workspaces up or
 down (supported under both \fBwls-wm\fR IPC and standalone \fBext-workspace-v1\fR).
 .TP
-.B Bar background
-Scroll focuses the left or right column in \fBwls-wm\fR.
+.B Empty bar background
+Scroll focuses the left or right column in \fBwls-wm\fR (restricted to empty bar
+background so scrolling over widgets never misfires column jumps).
 .TP
 .B Center clock
 Left-click toggles seconds display (preserving \fBclock_format\fR by splicing
 \fB:%S\fR), or runs \fBon_click_clock\fR if set.
+.TP
+.B Scratchpad badge
+Left-click sends \fBtoggle-scratchpad\fR to \fBwls-wm\fR.
+.TP
+.B Output indicator pill
+Left-click sends \fBfocus-output next\fR to \fBwls-wm\fR.
 .TP
 .B Keyboard layout pill
 Left-click sends \fBswitch-kb-layout\fR to \fBwls-wm\fR, or runs
@@ -168,19 +178,27 @@ Bar height in logical pixels, \fB20\fR to \fB64\fR (default: \fB30\fR).
 Font size in logical pixels, \fB8\fR to \fB32\fR (default: \fB13\fR).
 .TP
 .BR font ", " font_bold
-Path to regular and bold TrueType/OpenType font files, or \fBauto\fR for
-automatic system font discovery (default: \fBauto\fR).
+Path to regular and bold TrueType/OpenType font files (supports \fB~/\fR
+expansion), or \fBauto\fR for automatic system font discovery (default:
+\fBauto\fR).
 .TP
 .B theme
 Optional path to a shared \fBwls\fR suite theme file (include depth 1, supports
-\fB~/\fR expansion, e.g. \fI~/.config/wls/theme.conf\fR) defining flat
-\fBbg\fR, \fBfg\fR, \fBaccent\fR, \fBmuted\fR, and \fBborder\fR color tokens
-in \fB#RRGGBB\fR (preserving \fB0xE8\fR translucency on \fBbg_color\fR and
-\fB0xFF\fR on others) or \fB#RRGGBBAA\fR format. Explicit color keys appearing
-after \fBtheme\fR override the included tokens.
+\fB~/\fR expansion). If \fI$XDG_CONFIG_HOME/wls/theme.conf\fR (or
+\fI~/.config/wls/theme.conf\fR) exists, it is automatically loaded before user
+config colors unless \fBtheme = none\fR is set. Recognizes case-insensitive
+\fBbg\fR, \fBfg\fR, \fBaccent\fR, \fBmuted\fR, and \fBborder\fR color tokens in
+\fB#RRGGBB\fR (preserving \fB0xE8\fR translucency on \fBbg_color\fR and
+\fB0xFF\fR on others) or \fB#RRGGBBAA\fR format, while warning and ignoring
+unknown suite tokens. Explicit color keys appearing after \fBtheme\fR override
+the included tokens.
 .TP
 .BR bg_color ", " border_color ", " fg_color ", " muted_color ", " accent_color ", " hover_color
-UI color palette in \fB#RRGGBB\fR or \fB#RRGGBBAA\fR format.
+UI color palette in \fB#RRGGBB\fR or \fB#RRGGBBAA\fR format. When
+\fBhover_color\fR is not explicitly set, it is automatically derived from
+\fBbg_color\fR luminance (\fB#00000018\fR on light backgrounds,
+\fB#FFFFFF18\fR on dark backgrounds), and semantic badges adapt contrast
+automatically for light themes.
 .TP
 .B clock_format
 \fBstrftime\fR(3) format string for the center clock (default:
@@ -209,8 +227,8 @@ Show a compact active output and scale indicator reported by \fBwls-wm\fR
 (default: \fBfalse\fR).
 .TP
 .B output
-Wayland output name to bind to, or \fBauto\fR for the compositor default.
-Overridden by \fB\-o\fR/\fB\-\-output\fR.
+Wayland output name to bind to, or \fBauto\fR (default) to render a bar on every
+connected output. Overridden by \fB\-o\fR/\fB\-\-output\fR.
 .TP
 .B ipc
 Enable or disable automatic \fBwls-wm\fR IPC connection (default: \fBtrue\fR).
@@ -218,11 +236,12 @@ Set to \fBfalse\fR (or pass \fB\-\-standalone\fR) to use \fBext-workspace-v1\fR
 and \fBwlr-foreign-toplevel-management-v1\fR directly.
 .TP
 .B status_file
-Optional path to a plain text file watched via Linux \fBinotify\fR(7). Its
-first line (capped to 64 bytes, UTF-8 safe) is rendered as a subtle pill
-before system metrics. Empty by default (hidden, zero cost). See
-\fIextra/status-helpers/\fR for zero-DBus POSIX helper scripts (media, DND,
-Bluetooth).
+Optional path to a plain text file owned by the current user (supports \fB~/\fR
+and \fB$XDG_RUNTIME_DIR\fR expansion) watched via Linux \fBinotify\fR(7). Its
+first line (capped to 64 bytes, UTF-8 safe) is rendered as a subtle pill before
+system metrics. Empty by default (hidden, zero cost). Zero-DBus POSIX helper
+scripts (media, DND, Bluetooth) are installed in
+\fI/usr/share/wls-topbar/status-helpers/\fR.
 .TP
 .BR on_click_wifi ", " on_click_cpu ", " on_click_ram ", " on_click_battery ", " on_click_clock ", " on_click_volume ", " on_click_brightness ", " on_click_kb_layout ", " on_click_status
 Optional shell commands executed via \fB/bin/sh \-c\fR when the corresponding
@@ -257,6 +276,9 @@ Default user configuration file (created automatically on first run).
 .TP
 .I /usr/share/wls-topbar/config.conf
 Example configuration file installed with the package.
+.TP
+.I /usr/share/wls-topbar/status-helpers/
+Installed zero-DBus POSIX status-file companion scripts (media, DND, Bluetooth).
 .TP
 .I /usr/share/licenses/wls-topbar/LICENSE
 MIT license text.

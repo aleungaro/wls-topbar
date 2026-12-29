@@ -224,9 +224,10 @@ static void read_net(struct stb_sysinfo *si) {
     closedir(dir);
 }
 
-static bool read_sysfs_ll(const char *dir, const char *attr, long long *out) {
-    char path[320];
-    snprintf(path, sizeof(path), "/sys/class/power_supply/%s/%s", dir, attr);
+static bool read_sysfs_ll_root(const char *root, const char *dir, const char *attr, long long *out) {
+    char path[384];
+    int n = snprintf(path, sizeof(path), "%s/%s/%s", root, dir, attr);
+    if (n <= 0 || (size_t)n >= sizeof(path)) return false;
     FILE *f = fopen(path, "r");
     if (!f) return false;
     long long v = 0;
@@ -236,9 +237,10 @@ static bool read_sysfs_ll(const char *dir, const char *attr, long long *out) {
     return ok;
 }
 
-static bool read_sysfs_str(const char *dir, const char *attr, char *buf, size_t cap) {
-    char path[320];
-    snprintf(path, sizeof(path), "/sys/class/power_supply/%s/%s", dir, attr);
+static bool read_sysfs_str_root(const char *root, const char *dir, const char *attr, char *buf, size_t cap) {
+    char path[384];
+    int n = snprintf(path, sizeof(path), "%s/%s/%s", root, dir, attr);
+    if (n <= 0 || (size_t)n >= sizeof(path)) return false;
     FILE *f = fopen(path, "r");
     if (!f) return false;
     bool ok = (fgets(buf, (int)cap, f) != NULL);
@@ -252,7 +254,15 @@ static bool read_sysfs_str(const char *dir, const char *attr, char *buf, size_t 
     return ok;
 }
 
-static void scan_power_supply(struct stb_sysinfo *si) {
+static bool read_sysfs_ll(const char *dir, const char *attr, long long *out) {
+    return read_sysfs_ll_root("/sys/class/power_supply", dir, attr, out);
+}
+
+static bool read_sysfs_str(const char *dir, const char *attr, char *buf, size_t cap) {
+    return read_sysfs_str_root("/sys/class/power_supply", dir, attr, buf, cap);
+}
+
+static void scan_power_supply_dir(struct stb_sysinfo *si, const char *root) {
     si->bat_name[0] = '\0';
     si->mains_name[0] = '\0';
     si->mains_count = 0;
@@ -260,7 +270,7 @@ static void scan_power_supply(struct stb_sysinfo *si) {
     uint64_t now = monotonic_ms();
     si->last_power_scan_ms = now > 0 ? now : 1u;
 
-    DIR *dir = opendir("/sys/class/power_supply");
+    DIR *dir = opendir(root);
     if (!dir) return;
 
     bool mains_online_found = false;
@@ -268,30 +278,38 @@ static void scan_power_supply(struct stb_sysinfo *si) {
     while ((ent = readdir(dir)) != NULL) {
         if (ent->d_name[0] == '.') continue;
         char type[32] = { 0 };
-        if (!read_sysfs_str(ent->d_name, "type", type, sizeof(type))) continue;
+        if (!read_sysfs_str_root(root, ent->d_name, "type", type, sizeof(type))) continue;
 
-        if (strcmp(type, "Mains") == 0) {
+        if (strcmp(type, "Mains") == 0 || strncmp(type, "USB", 3) == 0) {
             if (si->mains_count < STB_MAX_MAINS) {
                 snprintf(si->mains_names[si->mains_count],
                          sizeof(si->mains_names[si->mains_count]), "%.127s", ent->d_name);
                 si->mains_count++;
             }
             long long on = 0;
-            bool is_on = (read_sysfs_ll(ent->d_name, "online", &on) && on == 1);
+            bool is_on = (read_sysfs_ll_root(root, ent->d_name, "online", &on) && on == 1);
             if (si->mains_name[0] == '\0' || (is_on && !mains_online_found)) {
                 snprintf(si->mains_name, sizeof(si->mains_name), "%.127s", ent->d_name);
                 mains_online_found = is_on;
             }
         } else if (strcmp(type, "Battery") == 0 && si->bat_name[0] == '\0') {
             char scope[32] = { 0 };
-            if (read_sysfs_str(ent->d_name, "scope", scope, sizeof(scope)) &&
+            if (read_sysfs_str_root(root, ent->d_name, "scope", scope, sizeof(scope)) &&
                 strcmp(scope, "Device") == 0) {
                 continue; /* Ignore Bluetooth/HID peripheral batteries */
+            }
+            long long dummy_cap = 0;
+            if (!read_sysfs_ll_root(root, ent->d_name, "capacity", &dummy_cap)) {
+                continue; /* Skip empty/placeholder battery bay without readable capacity */
             }
             snprintf(si->bat_name, sizeof(si->bat_name), "%.127s", ent->d_name);
         }
     }
     closedir(dir);
+}
+
+static void scan_power_supply(struct stb_sysinfo *si) {
+    scan_power_supply_dir(si, "/sys/class/power_supply");
 }
 
 static bool probe_all_mains(struct stb_sysinfo *si, bool *any_failed) {
@@ -721,11 +739,15 @@ bool stb_sysinfo_poll_brightness(struct stb_sysinfo *si) {
                 close(si->bri_fd);
                 si->bri_fd = -1;
             }
-            si->bri_deadline_ms = 0;
             si->bri_pending_delta = 0;
             pid_t r2 = waitpid(si->bri_pid, &status, WNOHANG);
             if (r2 == si->bri_pid || (r2 < 0 && errno == ECHILD)) {
                 si->bri_pid = -1;
+                si->bri_deadline_ms = 0;
+            } else {
+                si->bri_deadline_ms = monotonic_ms() + 100u;
+                stb_log(STB_LOG_WARN, "brightnessctl pid %ld did not exit after SIGKILL; retrying reap in 100ms",
+                        (long)si->bri_pid);
             }
         }
     }
@@ -760,13 +782,15 @@ void stb_sysinfo_adjust_brightness(struct stb_sysinfo *si, int delta_pct) {
 
 static bool parse_wpctl_output(struct stb_sysinfo *si, const char *buf) {
     double v = 0.0;
-    if (!buf || sscanf(buf, "Volume: %lf", &v) != 1) {
+    if (!buf || sscanf(buf, "Volume: %lf", &v) != 1 || !isfinite(v)) {
         bool changed = (si->has_volume || si->vol_pct != 0 || si->vol_muted);
         si->has_volume = false;
         si->vol_pct = 0;
         si->vol_muted = false;
         return changed;
     }
+    if (v < 0.0) v = 0.0;
+    if (v > 1.5) v = 1.5;
     int pct = (int)(v * 100.0 + 0.5);
     if (pct < 0) pct = 0;
     if (pct > 150) pct = 150;
@@ -780,7 +804,7 @@ static bool parse_wpctl_output(struct stb_sysinfo *si, const char *buf) {
 
 static bool parse_wpctl_mic_output(struct stb_sysinfo *si, const char *buf) {
     double v = 0.0;
-    if (!buf || sscanf(buf, "Volume: %lf", &v) != 1) {
+    if (!buf || sscanf(buf, "Volume: %lf", &v) != 1 || !isfinite(v)) {
         bool changed = (si->has_mic || si->mic_muted);
         si->has_mic = false;
         si->mic_muted = false;
@@ -1156,7 +1180,6 @@ bool stb_sysinfo_poll_volume(struct stb_sysinfo *si) {
                 si->vol_fd = -1;
             }
             si->vol_op = STB_VOL_IDLE;
-            si->vol_deadline_ms = 0;
             si->vol_refresh_pending = false;
             si->vol_pending_delta = 0;
             si->vol_pending_mute = false;
@@ -1165,6 +1188,11 @@ bool stb_sysinfo_poll_volume(struct stb_sysinfo *si) {
             pid_t r2 = waitpid(si->vol_pid, &status, WNOHANG);
             if (r2 == si->vol_pid || (r2 < 0 && errno == ECHILD)) {
                 si->vol_pid = -1;
+                si->vol_deadline_ms = 0;
+            } else {
+                si->vol_deadline_ms = monotonic_ms() + 100u;
+                stb_log(STB_LOG_WARN, "wpctl pid %ld did not exit after SIGKILL; retrying reap in 100ms",
+                        (long)si->vol_pid);
             }
         }
     }
@@ -1276,13 +1304,16 @@ bool stb_read_status_file(const char *path, char *out, size_t cap) {
     next[0] = '\0';
 
     if (path && path[0] != '\0') {
-        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+        int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW | O_NOCTTY);
         if (fd >= 0) {
             struct stat st;
-            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode)) {
+            if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_uid == geteuid()) {
                 size_t limit = cap - 1u;
                 if (limit > 64u) limit = 64u;
-                ssize_t n = read(fd, next, limit);
+                ssize_t n;
+                do {
+                    n = read(fd, next, limit);
+                } while (n < 0 && errno == EINTR);
                 if (n > 0) {
                     size_t len = (size_t)n;
                     for (size_t i = 0; i < len; i++) {
@@ -1325,3 +1356,17 @@ bool stb_read_status_file(const char *path, char *out, size_t cap) {
     snprintf(out, cap, "%s", next);
     return true;
 }
+
+#ifdef STB_TESTING
+bool stb_sysinfo_test_parse_wpctl(struct stb_sysinfo *si, const char *buf) {
+    return parse_wpctl_output(si, buf);
+}
+
+bool stb_sysinfo_test_parse_wpctl_mic(struct stb_sysinfo *si, const char *buf) {
+    return parse_wpctl_mic_output(si, buf);
+}
+
+void stb_sysinfo_test_scan_power_supply(struct stb_sysinfo *si, const char *root) {
+    scan_power_supply_dir(si, root);
+}
+#endif

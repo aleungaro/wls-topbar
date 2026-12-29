@@ -3,12 +3,11 @@
 # Queries or toggles makoctl do-not-disturb mode and writes atomically to status_file.
 set -eu
 
+RUNTIME_BASE="${XDG_RUNTIME_DIR:-/tmp/wls-topbar-$(id -u)}"
 if [ -n "${WLS_STATUS_FILE:-}" ]; then
     OUT_FILE="$WLS_STATUS_FILE"
-elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then
-    OUT_FILE="${XDG_RUNTIME_DIR}/wls-status.txt"
 else
-    OUT_FILE="/tmp/wls-status-$(id -u).txt"
+    OUT_FILE="${RUNTIME_BASE}/wls-topbar/status.txt"
 fi
 MODE_NAME="${WLS_DND_MODE:-do-not-disturb}"
 TOGGLE=0
@@ -19,7 +18,7 @@ usage() {
 Usage: wls-status-dnd.sh [-o|--output PATH] [--toggle] [-h|--help]
 
 Queries (or toggles) makoctl do-not-disturb mode and updates wls-topbar's status_file.
-Default output path: ${WLS_STATUS_FILE:-${XDG_RUNTIME_DIR}/wls-status.txt} (or /tmp/wls-status-<uid>.txt)
+Default output path: ${WLS_STATUS_FILE:-${XDG_RUNTIME_DIR:-/tmp/wls-topbar-<uid>}/wls-topbar/status.txt}
 EOF
 }
 
@@ -66,9 +65,25 @@ cleanup_tmp() {
 
 trap 'cleanup_tmp' EXIT
 
+ensure_dir() {
+    d="$1"
+    if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -z "${WLS_STATUS_FILE:-}" ]; then
+        mkdir -p -- "$RUNTIME_BASE"
+        chmod 700 -- "$RUNTIME_BASE" 2>/dev/null || true
+    fi
+    if [ ! -d "$d" ]; then
+        mkdir -p -- "$d"
+    fi
+    case "$d" in
+        */wls-topbar|*/wls-topbar-*)
+            chmod 700 -- "$d" 2>/dev/null || true
+            ;;
+    esac
+}
+
 write_status() {
     dir=$(dirname -- "$OUT_FILE")
-    mkdir -p -- "$dir"
+    ensure_dir "$dir"
     CUR_TMP=$(mktemp "$dir/.wls-status.XXXXXX")
     if [ -n "$1" ]; then
         if ! printf '%s\n' "$1" > "$CUR_TMP"; then

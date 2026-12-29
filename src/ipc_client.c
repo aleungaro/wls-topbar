@@ -189,6 +189,12 @@ bool stb_ipc_parse_state_json(const char *line, struct stb_wm_state *out) {
     parse_json_bool(line, end, "urgent", &next.has_urgent);
     parse_json_int(line, end, "workspace_index", &next.workspace_index);
     parse_json_int(line, end, "workspace_count", &next.workspace_count);
+    {
+        int sp_cnt = 0;
+        if (parse_json_int(line, end, "scratchpad_count", &sp_cnt) && sp_cnt > 0) {
+            next.scratchpad_count = sp_cnt;
+        }
+    }
     parse_json_str(line, end, "kb_layout", next.kb_layout, sizeof(next.kb_layout));
 
     /* Active output / scale metadata (supports "output":{...} object and top-level fallbacks) */

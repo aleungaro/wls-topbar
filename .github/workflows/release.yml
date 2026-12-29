@@ -104,6 +104,8 @@ jobs:
           grep -qx '\[Unit\]' extra/wls-topbar.service
           grep -qx '\[Service\]' extra/wls-topbar.service
           grep -qx 'ConditionEnvironment=WAYLAND_DISPLAY' extra/wls-topbar.service
+          grep -qx 'StartLimitIntervalSec=30' extra/wls-topbar.service
+          grep -qx 'StartLimitBurst=15' extra/wls-topbar.service
           grep -qx 'ExecStart=@PREFIX@/bin/wls-topbar' extra/wls-topbar.service
           grep -qx 'ExecReload=/bin/kill -HUP \$MAINPID' extra/wls-topbar.service
           grep -qx 'KillMode=process' extra/wls-topbar.service
@@ -148,6 +150,9 @@ jobs:
           test -f "${STAGE_DIR}/usr/lib/systemd/user/wls-topbar.service"
           grep -qx 'ExecStart=/usr/bin/wls-topbar' "${STAGE_DIR}/usr/lib/systemd/user/wls-topbar.service"
           test -f "${STAGE_DIR}/usr/share/wls-topbar/config.conf"
+          test -x "${STAGE_DIR}/usr/share/wls-topbar/status-helpers/wls-status-bt.sh"
+          test -x "${STAGE_DIR}/usr/share/wls-topbar/status-helpers/wls-status-dnd.sh"
+          test -x "${STAGE_DIR}/usr/share/wls-topbar/status-helpers/wls-status-media.sh"
           test -f "${STAGE_DIR}/usr/share/licenses/wls-topbar/LICENSE"
 
           tar -C "${STAGE_ROOT}" -czf "dist/${TAR_ARTIFACT}" "wls-topbar-${TAG}"

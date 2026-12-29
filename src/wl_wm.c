@@ -10,7 +10,7 @@
 
 #define STB_WL_MAX_WS        32
 #define STB_WL_MAX_GROUPS    16
-#define STB_WL_MAX_TOPLEVELS 64
+#define STB_WL_MAX_TOPLEVELS 256
 
 struct stb_wl_ws {
     struct stb_wl_wm *wm;
@@ -18,6 +18,7 @@ struct stb_wl_ws {
     char name[32];
     uint32_t state;
     uint32_t coord_x;
+    uint32_t coord_y;
     bool has_coord;
     bool used;
 };
@@ -41,6 +42,7 @@ struct stb_wl_wm {
     struct stb_wl_toplevel tls[STB_WL_MAX_TOPLEVELS];
     int sorted_ws_slots[STB_MAX_WORKSPACES];
     struct stb_wm_state state;
+    bool toplevel_cap_warned;
     void (*on_change)(void *userdata);
     void *userdata;
 };
@@ -84,7 +86,15 @@ static void rebuild_state(struct stb_wl_wm *wm) {
             const struct stb_wl_ws *b = &wm->wss[key];
             bool swap = false;
             if (a->has_coord && b->has_coord) {
-                swap = a->coord_x > b->coord_x;
+                if (a->coord_x != b->coord_x) {
+                    swap = a->coord_x > b->coord_x;
+                } else if (a->coord_y != b->coord_y) {
+                    swap = a->coord_y > b->coord_y;
+                } else {
+                    long na = strtol(a->name, NULL, 10);
+                    long nb = strtol(b->name, NULL, 10);
+                    if (na > 0 && nb > 0 && na != nb) swap = na > nb;
+                }
             } else {
                 long na = strtol(a->name, NULL, 10);
                 long nb = strtol(b->name, NULL, 10);
@@ -152,6 +162,7 @@ static void on_ws_coords(void *d, struct ext_workspace_handle_v1 *h, struct wl_a
     if (coords && coords->size >= sizeof(uint32_t)) {
         uint32_t *vals = coords->data;
         w->coord_x = vals[0];
+        w->coord_y = (coords->size >= 2u * sizeof(uint32_t)) ? vals[1] : 0u;
         w->has_coord = true;
     }
 }
@@ -370,6 +381,11 @@ static void on_tlm_toplevel(void *d, struct zwlr_foreign_toplevel_manager_v1 *m,
             return;
         }
     }
+    if (!wm->toplevel_cap_warned) {
+        stb_log(STB_LOG_WARN, "foreign toplevel limit (%d) reached; ignoring additional toplevels",
+                STB_WL_MAX_TOPLEVELS);
+        wm->toplevel_cap_warned = true;
+    }
     zwlr_foreign_toplevel_handle_v1_destroy(h);
 }
 
@@ -380,6 +396,7 @@ static void clear_all_toplevels(struct stb_wl_wm *wm) {
         }
         memset(&wm->tls[i], 0, sizeof(wm->tls[i]));
     }
+    wm->toplevel_cap_warned = false;
 }
 
 static void on_tlm_finished(void *d, struct zwlr_foreign_toplevel_manager_v1 *m) {
@@ -460,8 +477,9 @@ bool stb_wl_wm_activate_workspace(struct stb_wl_wm *wm, int index) {
 }
 
 #ifdef STB_TESTING
-void stb_wl_wm_test_set_ws(struct stb_wl_wm *wm, int slot, const char *name,
-                           uint32_t state, bool has_coord, uint32_t coord_x) {
+void stb_wl_wm_test_set_ws_xy(struct stb_wl_wm *wm, int slot, const char *name,
+                              uint32_t state, bool has_coord, uint32_t coord_x,
+                              uint32_t coord_y) {
     if (!wm || slot < 0 || slot >= STB_WL_MAX_WS) return;
     if (!name) {
         memset(&wm->wss[slot], 0, sizeof(wm->wss[slot]));
@@ -473,7 +491,13 @@ void stb_wl_wm_test_set_ws(struct stb_wl_wm *wm, int slot, const char *name,
     wm->wss[slot].state = state;
     wm->wss[slot].has_coord = has_coord;
     wm->wss[slot].coord_x = coord_x;
+    wm->wss[slot].coord_y = coord_y;
     sanitize_copy(wm->wss[slot].name, sizeof(wm->wss[slot].name), name);
+}
+
+void stb_wl_wm_test_set_ws(struct stb_wl_wm *wm, int slot, const char *name,
+                           uint32_t state, bool has_coord, uint32_t coord_x) {
+    stb_wl_wm_test_set_ws_xy(wm, slot, name, state, has_coord, coord_x, 0u);
 }
 
 void stb_wl_wm_test_set_toplevel(struct stb_wl_wm *wm, int slot, const char *app_id,

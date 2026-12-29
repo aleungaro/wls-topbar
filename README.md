@@ -1,6 +1,6 @@
 # wls-topbar — Wayland Simple Topbar
 
-**Wayland Simple Topbar**: a minimal, macOS-inspired Wayland top bar written in **C11** (**v0.13.0**) — part of the **Wayland Simple (`wls`)** suite alongside [wls-wm](https://github.com/aleungaro/wls-wm) (Wayland Simple Window Manager) and [wls-term](https://github.com/aleungaro/wls-term) (Wayland Simple Terminal), and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
+**Wayland Simple Topbar**: a minimal, macOS-inspired Wayland top bar written in **C11** (**v0.14.0**) — part of the **Wayland Simple (`wls`)** suite alongside [wls-wm](https://github.com/aleungaro/wls-wm) (Wayland Simple Window Manager) and [wls-term](https://github.com/aleungaro/wls-term) (Wayland Simple Terminal), and compatible with any `wlr-layer-shell` compositor (`niri`, `sway`, `hyprland`).
 
 [Benchmarks](BENCHMARKS.md) · [Changelog](CHANGELOG.md) · [Man Page](extra/wls-topbar.1) · [License](LICENSE)
 
@@ -8,9 +8,9 @@
 
 - **Strict 2-library runtime ceiling** — links only `wayland-client` and `freetype2` (+ `libc`/`libm`). Zero GTK, Cairo, Pango, Fontconfig, GLib, or DBus (~115 KB stripped binary, <5 MB RSS).
 - **macOS Top Bar Aesthetic** — calm 30 px dark translucent strip with a 1 px hairline border, corner-only analytical SDF anti-aliased hover capsules, dirty-strip partial rendering & minimal horizontal `wl_surface_damage_buffer` rects for hover, clock ticks, and right-zone telemetry updates, and FreeType glyph caching at native fractional HiDPI scale (`wp_fractional_scale_v1` + `wp_viewporter`).
-- **Live `wls-wm` IPC + Standard Wayland Fallback** — subscribes to `$WLS_WM_SOCKET` (with `$SCROLLWM_SOCKET` fallback; event-driven NDJSON stream, 0% idle polling) for the bold active app name, ellipsized window title, clickable workspace pills with strip column dots, per-output multi-monitor workspace/scale/focus state (`outputs`), urgent notification indicator, `PiP`/`Float`/`Max` mode badges, optional `show_output` indicator, and an optional clickable `kb_layout` pill (`show_kb_layout`). On other compositors (or with `--standalone` / `ipc = false`), automatically uses `ext-workspace-v1` and `wlr-foreign-toplevel-management-v1` (including workspace wheel scrolling).
-- **Native Linux & MacBook Event-Driven Probes** — reads a 4-bar CPU micro-meter (`cpu_interval`), RAM, event-driven `AF_NETLINK` (`RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR`) network state (zero periodic `/sys/class/net` scanning), MacBook/Linux sysfs battery (AC state, ETA, and Watts via `battery_detailed`), and `/sys/class/backlight/*` brightness (`show_brightness`, auto-hidden on desktops) directly from `/proc` and `/sys` with zero background shell forks. Volume & microphone mute (`wpctl`, with `ENOENT` backoff) and backlight (`brightnessctl`) run asynchronously on demand.
-- **Signals, `status_file`, Hooks & Multi-Output** — `SIGUSR1` instant volume/sysinfo refresh, `SIGHUP` live config hot-reload, optional `inotify`-watched single-line `status_file` pill, optional `on_click_*` shell hooks, and per-output targeting via `-o`/`--output <name>` or `output = <name>`.
+- **Live `wls-wm` IPC + Standard Wayland Fallback** — subscribes to `$WLS_WM_SOCKET` (with `$SCROLLWM_SOCKET` fallback; event-driven NDJSON stream, 0% idle polling) for the bold active app name, ellipsized window title, clickable workspace pills with strip column dots, per-output multi-monitor workspace/scale/focus state (`outputs`), urgent notification indicator, `PiP`/`Float`/`Max` mode badges, clickable scratchpad badge (`SP N`), optional clickable `show_output` indicator, and an optional clickable `kb_layout` pill (`show_kb_layout`). On other compositors (or with `--standalone` / `ipc = false`), automatically uses `ext-workspace-v1` (with 2D `(coord_x, coord_y)` sorting) and `wlr-foreign-toplevel-management-v1` and pauses IPC reconnect polling.
+- **Native Linux & MacBook Event-Driven Probes** — reads a 4-bar CPU micro-meter (`cpu_interval`), RAM, event-driven `AF_NETLINK` (`RTMGRP_LINK | RTMGRP_IPV4_IFADDR | RTMGRP_IPV6_IFADDR`) network state (zero periodic `/sys/class/net` scanning), MacBook/Linux sysfs battery (empty-bay safe, USB-C PD + Mains AC state, ETA, and Watts via `battery_detailed`), and `/sys/class/backlight/*` brightness (`show_brightness`, auto-hidden on desktops) directly from `/proc` and `/sys` with zero background shell forks. One-shot wall-clock-aligned `timerfd` eliminates drift across arbitrary `cpu_interval` values and backs off to 60 s when periodic probes are disabled. Volume & microphone mute (`wpctl`, with `ENOENT` backoff) and backlight (`brightnessctl`) run asynchronously on demand.
+- **Out-of-the-Box Shared Theme, Signals, `status_file`, Hooks & Multi-Output** — auto-loads `~/.config/wls/theme.conf` when present (luminance-derived `hover_color` + high-contrast light-mode semantic badges), single-instance `flock` guard per `$WAYLAND_DISPLAY`, `SIGUSR1` instant volume/sysinfo refresh, `SIGHUP` live config hot-reload, optional `inotify`-watched single-line `status_file` pill (with `~/` and `$XDG_RUNTIME_DIR` expansion + UID check), optional `on_click_*` shell hooks, and per-output targeting via `-o`/`--output <name>` or `output = <name>`.
 
 ## Dependencies
 
@@ -47,6 +47,7 @@ This installs:
 - `$(PREFIX)/share/man/man1/wls-topbar.1` (view with `man wls-topbar`)
 - `$(PREFIX)/lib/systemd/user/wls-topbar.service`
 - `$(PREFIX)/share/wls-topbar/config.conf` (example config)
+- `$(PREFIX)/share/wls-topbar/status-helpers/` (zero-DBus media/DND/Bluetooth helper scripts)
 - `$(PREFIX)/share/licenses/wls-topbar/LICENSE`
 
 To uninstall or clean build artifacts:
@@ -83,8 +84,10 @@ See `man wls-topbar` (or [`extra/wls-topbar.1`](extra/wls-topbar.1)) for full CL
 | Brand mark (top-left) | Left-click: toggle Scale Overview · Right-click: show hotkey overlay |
 | Active App Name | Left-click: center column · Middle-click: close focused window |
 | Workspace Pills | Left-click: focus workspace · Scroll: switch workspace up / down |
-| Bar Background | Scroll: focus left / right column |
+| Empty Bar Background | Scroll: focus left / right column (never misfires over widgets) |
 | Center Clock | Left-click: toggle seconds display preserving `clock_format` (or `on_click_clock`) |
+| Scratchpad Badge (`SP N`) | Left-click: toggle scratchpad via `wls-wm` IPC |
+| Output Indicator (`show_output`) | Left-click: focus next output via `wls-wm` IPC |
 | Keyboard Layout (`kb_layout`) | Left-click: switch layout via `wls-wm` IPC (or `on_click_kb_layout`) |
 | Status File (`status_file`) | Left-click: run `on_click_status` if configured |
 | CPU (4-bar micro-meter) | Left-click: toggle numeric `%` readout (or `on_click_cpu`) |
@@ -108,8 +111,8 @@ Lookup order:
 3. `$XDG_CONFIG_HOME/wls-topbar/config.conf` (defaults to `~/.config/wls-topbar/config.conf`, auto-created on first run)
 
 Key options in [`config.conf`](config.conf):
-- **Appearance & layout:** `height`, `font`, `font_bold`, `font_size`, `theme` (shared `~/.config/wls/theme.conf` include with `bg`/`fg`/`accent`/`muted`/`border` tokens; explicit colors below override), colors, `clock_format`, `clock_seconds`, `output` (overridden by `-o`/`--output <name>`)
-- **Gadgets & badges:** `show_title`, `show_workspaces`, `show_cpu`, `cpu_interval` (seconds, default `5`), `show_ram`, `show_net`, `show_volume`, `show_mic` (default `true`, auto-hidden unless muted), `show_brightness`, `show_battery`, `battery_detailed` (default `true`), `show_kb_layout` (default `false`), `show_output` (default `false`), `status_file` (optional `inotify`-watched single-line pill; see [`extra/status-helpers/`](extra/status-helpers/README.md) for zero-DBus media/DND/Bluetooth helper scripts)
+- **Appearance & layout:** `height`, `font`, `font_bold` (supports `~/`), `font_size`, `theme` (`~/.config/wls/theme.conf` auto-loaded if present; `theme = none` disables; explicit colors override; luminance-derived `hover_color`), colors, `clock_format`, `clock_seconds`, `output` (`auto` renders on all outputs; overridden by `-o`/`--output <name>`)
+- **Gadgets & badges:** `show_title`, `show_workspaces`, `show_cpu`, `cpu_interval` (seconds, default `5`), `show_ram`, `show_net`, `show_volume`, `show_mic` (default `true`, auto-hidden unless muted), `show_brightness`, `show_battery`, `battery_detailed` (default `true`), `show_kb_layout` (default `false`), `show_output` (default `false`, clickable), `status_file` (optional `inotify`-watched single-line pill supporting `~/` and `$XDG_RUNTIME_DIR`; helper scripts installed to `$(PREFIX)/share/wls-topbar/status-helpers/`)
 - **Observability:** `WLS_TOPBAR_LOG=error|warn|info|debug`, `--check-config`
 - **Optional left-click shell hooks:** `on_click_wifi`, `on_click_cpu`, `on_click_ram`, `on_click_battery`, `on_click_clock`, `on_click_volume`, `on_click_brightness`, `on_click_kb_layout`, `on_click_status` (when empty, built-in click behavior applies)
 

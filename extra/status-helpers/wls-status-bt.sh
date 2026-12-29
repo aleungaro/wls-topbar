@@ -3,12 +3,11 @@
 # Reports connected Bluetooth devices via bluetoothctl (or /sys/class/bluetooth fallback).
 set -eu
 
+RUNTIME_BASE="${XDG_RUNTIME_DIR:-/tmp/wls-topbar-$(id -u)}"
 if [ -n "${WLS_STATUS_FILE:-}" ]; then
     OUT_FILE="$WLS_STATUS_FILE"
-elif [ -n "${XDG_RUNTIME_DIR:-}" ]; then
-    OUT_FILE="${XDG_RUNTIME_DIR}/wls-status.txt"
 else
-    OUT_FILE="/tmp/wls-status-$(id -u).txt"
+    OUT_FILE="${RUNTIME_BASE}/wls-topbar/status.txt"
 fi
 ONCE=0
 INTERVAL=10
@@ -20,7 +19,7 @@ Usage: wls-status-bt.sh [-o|--output PATH] [--once] [--interval SEC] [-h|--help]
 
 Writes connected Bluetooth device info to wls-topbar's status_file.
 Uses bluetoothctl when available, falling back to /sys/class/bluetooth adapter check.
-Default output path: ${WLS_STATUS_FILE:-${XDG_RUNTIME_DIR}/wls-status.txt} (or /tmp/wls-status-<uid>.txt)
+Default output path: ${WLS_STATUS_FILE:-${XDG_RUNTIME_DIR:-/tmp/wls-topbar-<uid>}/wls-topbar/status.txt}
 EOF
 }
 
@@ -62,9 +61,25 @@ cleanup_tmp() {
     fi
 }
 
+ensure_dir() {
+    d="$1"
+    if [ -z "${XDG_RUNTIME_DIR:-}" ] && [ -z "${WLS_STATUS_FILE:-}" ]; then
+        mkdir -p -- "$RUNTIME_BASE"
+        chmod 700 -- "$RUNTIME_BASE" 2>/dev/null || true
+    fi
+    if [ ! -d "$d" ]; then
+        mkdir -p -- "$d"
+    fi
+    case "$d" in
+        */wls-topbar|*/wls-topbar-*)
+            chmod 700 -- "$d" 2>/dev/null || true
+            ;;
+    esac
+}
+
 write_status() {
     dir=$(dirname -- "$OUT_FILE")
-    mkdir -p -- "$dir"
+    ensure_dir "$dir"
     CUR_TMP=$(mktemp "$dir/.wls-status.XXXXXX")
     if [ -n "$1" ]; then
         if ! printf '%s\n' "$1" > "$CUR_TMP"; then
@@ -115,10 +130,12 @@ EOF
     # Fallback: check sysfs for active HCI adapter
     for hci in /sys/class/bluetooth/hci*; do
         [ -e "$hci" ] || continue
-        if [ -r "$hci/rfkill0/state" ] && [ "$(cat "$hci/rfkill0/state" 2>/dev/null || printf '0')" = "1" ]; then
-            printf 'BT On'
-            return
-        fi
+        for rf in "$hci"/rfkill*/state; do
+            if [ -r "$rf" ] && [ "$(cat "$rf" 2>/dev/null || printf '0')" = "1" ]; then
+                printf 'BT On'
+                return
+            fi
+        done
     done
     printf ''
 }

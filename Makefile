@@ -10,11 +10,11 @@ SRC     := src
 PKG_DEPS := wayland-client freetype2
 CFLAGS   ?= -O2 -g -fstack-protector-strong -D_FORTIFY_SOURCE=2 -fPIE
 EXTRA_CFLAGS ?=
-CFLAGS   += -std=c11 -Wall -Wextra -Wpedantic -Wno-unused-parameter \
-            -D_POSIX_C_SOURCE=200809L -I$(SRC) -I$(BUILD) \
-            $(shell pkg-config --cflags $(PKG_DEPS)) $(EXTRA_CFLAGS)
+ALL_CFLAGS := $(CFLAGS) -std=c11 -Wall -Wextra -Wpedantic -Wno-unused-parameter \
+              -D_POSIX_C_SOURCE=200809L -I$(SRC) -I$(BUILD) \
+              $(shell pkg-config --cflags $(PKG_DEPS)) $(EXTRA_CFLAGS)
 LDFLAGS  ?= -Wl,-z,relro,-z,now -pie
-LDFLAGS  += $(shell pkg-config --libs $(PKG_DEPS)) -lm
+ALL_LDFLAGS := $(LDFLAGS) -Wl,--as-needed $(shell pkg-config --libs $(PKG_DEPS)) -lm
 
 PROTO_HDRS := \
 	$(BUILD)/xdg-shell-client-protocol.h \
@@ -59,30 +59,37 @@ $(BUILD)/%-protocol.c: $(PROTO)/%.xml | $(BUILD)
 	$(SCANNER) private-code $< $@
 
 $(BUILD)/%.o: $(SRC)/%.c $(SRC)/wls_topbar.h $(PROTO_HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) -c $< -o $@
+	$(CC) $(ALL_CFLAGS) -c $< -o $@
 
 $(BUILD)/%-protocol.o: $(BUILD)/%-protocol.c | $(BUILD)
-	$(CC) $(CFLAGS) -Wno-pedantic -c $< -o $@
+	$(CC) $(ALL_CFLAGS) -Wno-pedantic -c $< -o $@
+
+$(BUILD)/%-protocol-san.o: $(BUILD)/%-protocol.c | $(BUILD)
+	$(CC) $(ALL_CFLAGS) $(SAN_FLAGS) -Wno-pedantic -c $< -o $@
 
 $(BUILD)/wls-topbar: $(APP_OBJS) $(PROTO_OBJS)
-	$(CC) $^ $(LDFLAGS) -o $@
+	$(CC) $^ $(ALL_LDFLAGS) -o $@
 
 $(BUILD)/test_wls_topbar: tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wl_wm.c $(BUILD)/ext-workspace-v1-protocol.o $(BUILD)/wlr-foreign-toplevel-management-unstable-v1-protocol.o $(SRC)/wls_topbar.h $(PROTO_HDRS) | $(BUILD)
-	$(CC) $(CFLAGS) -DSTB_TESTING tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wl_wm.c $(BUILD)/ext-workspace-v1-protocol.o $(BUILD)/wlr-foreign-toplevel-management-unstable-v1-protocol.o $(shell pkg-config --libs $(PKG_DEPS)) -lm -o $@
+	$(CC) $(ALL_CFLAGS) -DSTB_TESTING tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wl_wm.c $(BUILD)/ext-workspace-v1-protocol.o $(BUILD)/wlr-foreign-toplevel-management-unstable-v1-protocol.o $(ALL_LDFLAGS) -o $@
 
 test: $(BUILD)/test_wls_topbar
 	./$(BUILD)/test_wls_topbar
 
 SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer
 
-$(BUILD)/test_soak: tests/test_soak.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wls_topbar.h | $(BUILD)
-	$(CC) $(CFLAGS) $(SAN_FLAGS) tests/test_soak.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(shell pkg-config --libs freetype2) -lm -o $@
+$(BUILD)/test_wls_topbar_san: tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wl_wm.c $(BUILD)/ext-workspace-v1-protocol-san.o $(BUILD)/wlr-foreign-toplevel-management-unstable-v1-protocol-san.o $(SRC)/wls_topbar.h $(PROTO_HDRS) | $(BUILD)
+	$(CC) $(ALL_CFLAGS) $(SAN_FLAGS) -DSTB_TESTING tests/test_wls_topbar.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wl_wm.c $(BUILD)/ext-workspace-v1-protocol-san.o $(BUILD)/wlr-foreign-toplevel-management-unstable-v1-protocol-san.o $(ALL_LDFLAGS) -o $@
 
-soak: $(BUILD)/test_soak
+$(BUILD)/test_soak: tests/test_soak.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wls_topbar.h | $(BUILD)
+	$(CC) $(ALL_CFLAGS) $(SAN_FLAGS) tests/test_soak.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(LDFLAGS) -Wl,--as-needed $(shell pkg-config --libs freetype2) -lm -o $@
+
+soak: $(BUILD)/test_soak $(BUILD)/test_wls_topbar_san
+	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ASAN_OPTIONS=detect_leaks=1 ./$(BUILD)/test_wls_topbar_san
 	UBSAN_OPTIONS=print_stacktrace=1:halt_on_error=1 ASAN_OPTIONS=detect_leaks=1 ./$(BUILD)/test_soak
 
 $(BUILD)/bench: tests/bench.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(SRC)/wls_topbar.h | $(BUILD)
-	$(CC) $(CFLAGS) tests/bench.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(shell pkg-config --libs freetype2) -lm -o $@
+	$(CC) $(ALL_CFLAGS) tests/bench.c $(SRC)/config.c $(SRC)/render.c $(SRC)/ipc_client.c $(SRC)/sysinfo.c $(LDFLAGS) -Wl,--as-needed $(shell pkg-config --libs freetype2) -lm -o $@
 
 bench: $(BUILD)/bench
 	./$(BUILD)/bench
@@ -94,6 +101,11 @@ install: all
 	sed 's|@PREFIX@|$(PREFIX)|g' extra/wls-topbar.service > $(DESTDIR)$(PREFIX)/lib/systemd/user/wls-topbar.service
 	chmod 644 $(DESTDIR)$(PREFIX)/lib/systemd/user/wls-topbar.service
 	install -Dm644 config.conf $(DESTDIR)$(PREFIX)/share/wls-topbar/config.conf
+	install -dm755 $(DESTDIR)$(PREFIX)/share/wls-topbar/status-helpers
+	install -Dm755 extra/status-helpers/wls-status-bt.sh $(DESTDIR)$(PREFIX)/share/wls-topbar/status-helpers/wls-status-bt.sh
+	install -Dm755 extra/status-helpers/wls-status-dnd.sh $(DESTDIR)$(PREFIX)/share/wls-topbar/status-helpers/wls-status-dnd.sh
+	install -Dm755 extra/status-helpers/wls-status-media.sh $(DESTDIR)$(PREFIX)/share/wls-topbar/status-helpers/wls-status-media.sh
+	install -Dm644 extra/status-helpers/README.md $(DESTDIR)$(PREFIX)/share/wls-topbar/status-helpers/README.md
 	install -Dm644 LICENSE $(DESTDIR)$(PREFIX)/share/licenses/wls-topbar/LICENSE
 
 uninstall:
@@ -101,8 +113,12 @@ uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/share/man/man1/wls-topbar.1
 	rm -f $(DESTDIR)$(PREFIX)/lib/systemd/user/wls-topbar.service
 	rm -f $(DESTDIR)$(PREFIX)/share/wls-topbar/config.conf
+	rm -f $(DESTDIR)$(PREFIX)/share/wls-topbar/status-helpers/wls-status-bt.sh
+	rm -f $(DESTDIR)$(PREFIX)/share/wls-topbar/status-helpers/wls-status-dnd.sh
+	rm -f $(DESTDIR)$(PREFIX)/share/wls-topbar/status-helpers/wls-status-media.sh
+	rm -f $(DESTDIR)$(PREFIX)/share/wls-topbar/status-helpers/README.md
 	rm -f $(DESTDIR)$(PREFIX)/share/licenses/wls-topbar/LICENSE
-	rmdir --ignore-fail-on-non-empty $(DESTDIR)$(PREFIX)/share/wls-topbar $(DESTDIR)$(PREFIX)/share/licenses/wls-topbar 2>/dev/null || true
+	rmdir --ignore-fail-on-non-empty $(DESTDIR)$(PREFIX)/share/wls-topbar/status-helpers $(DESTDIR)$(PREFIX)/share/wls-topbar $(DESTDIR)$(PREFIX)/share/licenses/wls-topbar 2>/dev/null || true
 
 clean:
 	rm -rf $(BUILD)

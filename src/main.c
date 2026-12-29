@@ -5,6 +5,7 @@
 #include "viewporter-client-protocol.h"
 #include "wlr-layer-shell-unstable-v1-client-protocol.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -15,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/file.h>
 #include <sys/inotify.h>
 #include <sys/mman.h>
 #include <sys/signalfd.h>
@@ -85,6 +87,7 @@ struct stb_bar {
     int clock_x;
     int clock_w;
     int right_x;
+    int right_logical_x;
     struct shm_slot slots[STB_SHM_BUFS];
 
     int hover_idx;
@@ -144,6 +147,7 @@ struct stb_app {
     int tfd;
     int rt_tfd;
     int sfd;
+    int lock_fd;
     int status_ifd;
     int status_wd;
     bool status_watch_warned;
@@ -231,50 +235,41 @@ static uint64_t monotonic_ms(void) {
     return stb_monotonic_ms();
 }
 
-static void update_timerfd(int tfd, bool show_seconds, int cpu_interval) {
+static void update_timerfd(int tfd, const struct stb_config *cfg, bool show_seconds) {
     if (tfd < 0) return;
-    int idle_sec = cpu_interval >= 1 ? cpu_interval : 5;
-    time_t interval_sec = show_seconds ? 1 : (time_t)idle_sec;
-    time_t first_sec = interval_sec;
-    long first_nsec = 0;
-
+    int eff_sec = stb_effective_poll_interval(cfg, show_seconds);
     struct timespec now;
+    struct timespec delay;
     if (clock_gettime(CLOCK_REALTIME, &now) == 0) {
-        long nsec = now.tv_nsec;
-        if (nsec < 0) nsec = 0;
-        if (nsec >= 1000000000L) nsec = 999999999L;
-
-        if (show_seconds) {
-            if (nsec > 0) {
-                first_sec = 0;
-                first_nsec = 1000000000L - nsec;
-            } else {
-                first_sec = 1;
-                first_nsec = 0;
-            }
-        } else {
-            time_t mod60 = now.tv_sec % 60;
-            if (mod60 < 0) mod60 += 60;
-            time_t rem_sec = 60 - mod60;
-            long rem_nsec = 0;
-            if (nsec > 0) {
-                rem_sec -= 1;
-                rem_nsec = 1000000000L - nsec;
-            }
-            /* Align periodic ticks to the exact wall-clock minute boundary using tv_nsec subtraction */
-            first_sec = rem_sec % interval_sec;
-            first_nsec = rem_nsec;
-            if (first_sec == 0 && first_nsec == 0) {
-                first_sec = interval_sec;
-            }
-        }
+        stb_compute_next_timer_delay(&now, show_seconds, eff_sec, &delay);
+    } else {
+        stb_compute_next_timer_delay(NULL, show_seconds, eff_sec, &delay);
     }
 
     struct itimerspec its = {
-        .it_value = { .tv_sec = first_sec, .tv_nsec = first_nsec },
-        .it_interval = { .tv_sec = interval_sec, .tv_nsec = 0 },
+        .it_value = delay,
+        .it_interval = { .tv_sec = 0, .tv_nsec = 0 },
     };
     (void)timerfd_settime(tfd, 0, &its, NULL);
+}
+
+static bool should_poll_ipc_reconnect(const struct stb_app *app) {
+    if (!app || !app->config.use_ipc || app->standalone_override || app->ipc.fd >= 0) {
+        return false;
+    }
+    bool explicit_sock = (app->sock_override && app->sock_override[0] != '\0');
+    if (!explicit_sock) {
+        const char *env = getenv("WLS_WM_SOCKET");
+        if (!env || env[0] == '\0') env = getenv("SCROLLWM_SOCKET");
+        if (env && env[0] != '\0') explicit_sock = true;
+    }
+    if (!explicit_sock) {
+        const struct stb_wm_state *wl = stb_wl_wm_state(app->wl_wm);
+        if (wl && wl->connected) {
+            return false;
+        }
+    }
+    return true;
 }
 
 static void arm_realtime_cancel_timer(int rt_tfd) {
@@ -488,14 +483,7 @@ static void setup_status_watch(struct stb_app *app) {
         return;
     }
 
-    if (raw[0] == '~' && raw[1] == '/') {
-        const char *home = getenv("HOME");
-        if (home && home[0] != '\0') {
-            snprintf(app->status_path, sizeof(app->status_path), "%s%s", home, raw + 1);
-        } else {
-            snprintf(app->status_path, sizeof(app->status_path), "%s", raw);
-        }
-    } else {
+    if (!stb_expand_path(raw, app->status_path, sizeof(app->status_path))) {
         snprintf(app->status_path, sizeof(app->status_path), "%s", raw);
     }
 
@@ -550,13 +538,15 @@ static bool poll_status_inotify(struct stb_app *app) {
     } u;
     bool reread = false;
     bool watch_lost = false;
-    for (;;) {
+    bool hit_cap = true;
+    for (int iter = 0; iter < 64; iter++) {
         ssize_t n = read(app->status_ifd, u.buf, sizeof(u.buf));
         if (n <= 0) {
             if (n < 0 && errno == EINTR) continue;
             if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
                 watch_lost = true;
             }
+            hit_cap = false;
             break;
         }
         size_t off = 0;
@@ -576,6 +566,9 @@ static bool poll_status_inotify(struct stb_app *app) {
             }
             off += sizeof(ev) + ev.len;
         }
+    }
+    if (hit_cap) {
+        reread = true;
     }
     if (watch_lost) {
         char prev_text[65];
@@ -642,7 +635,7 @@ static void reload_config(struct stb_app *app) {
 
     app->show_seconds = app->config.clock_seconds;
     app->bat_detailed = app->config.battery_detailed;
-    update_timerfd(app->tfd, app->show_seconds, app->config.cpu_interval);
+    update_timerfd(app->tfd, &app->config, app->show_seconds);
 
     app->status_watch_warned = false;
     setup_status_watch(app);
@@ -1000,6 +993,7 @@ static void render_and_commit(struct stb_bar *bar, const char *clock_str) {
     }
     if (draw_zones & STB_ZONE_RIGHT) {
         bar->right_x = new_right_x;
+        bar->right_logical_x = (int)llround((double)new_right_x / draw_scale);
     }
     bar->needs_redraw = false;
     bar->dirty_flags = STB_DIRTY_NONE;
@@ -1157,7 +1151,7 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
                 spawn_shell_hook(app, app->config.on_click_clock);
             } else {
                 app->show_seconds = !app->show_seconds;
-                update_timerfd(app->tfd, app->show_seconds, app->config.cpu_interval);
+                update_timerfd(app->tfd, &app->config, app->show_seconds);
                 mark_all_bars_redraw(app);
             }
         }
@@ -1186,6 +1180,16 @@ static void on_ptr_button(void *data, struct wl_pointer *ptr, uint32_t serial,
     case STB_HIT_STATUS:
         if (button == 0x110u /* BTN_LEFT */ && app->config.on_click_status) {
             spawn_shell_hook(app, app->config.on_click_status);
+        }
+        break;
+    case STB_HIT_OUTPUT:
+        if (button == 0x110u /* BTN_LEFT */) {
+            send_ipc_action(app, "focus-output next");
+        }
+        break;
+    case STB_HIT_SCRATCHPAD:
+        if (button == 0x110u /* BTN_LEFT */) {
+            send_ipc_action(app, "toggle-scratchpad");
         }
         break;
     case STB_HIT_BRIGHTNESS:
@@ -1285,8 +1289,13 @@ static void handle_scroll_frame(struct stb_app *app) {
             }
             return;
         }
+        return; /* Never misfire column pan over Clock/CPU/RAM/Net/Battery/Status or other hitboxes */
     }
-    /* Scrolling anywhere else on the bar smoothly pans left/right across the wls-wm strip */
+    /* Ignore scroll over non-clickable right-zone widgets (e.g. RAM/Net/Status without on_click_*) */
+    if (bar->right_logical_x > 0 && (int)llround(app->ptr_x) >= bar->right_logical_x) {
+        return;
+    }
+    /* Scrolling on empty bar background smoothly pans left/right across the wls-wm strip */
     if (app->ipc.state.connected) {
         send_ipc_action(app, dir > 0 ? "focus-right" : "focus-left");
     }
@@ -1343,10 +1352,12 @@ static void on_seat_caps(void *data, struct wl_seat *seat, uint32_t caps) {
     struct stb_app *app = data;
     if ((caps & WL_SEAT_CAPABILITY_POINTER) && !app->pointer) {
         app->pointer = wl_seat_get_pointer(seat);
-        wl_pointer_add_listener(app->pointer, &ptr_listener, app);
-        if (app->cursor_shape_mgr && !app->cursor_shape_dev) {
-            app->cursor_shape_dev = wp_cursor_shape_manager_v1_get_pointer(
-                app->cursor_shape_mgr, app->pointer);
+        if (app->pointer) {
+            wl_pointer_add_listener(app->pointer, &ptr_listener, app);
+            if (app->cursor_shape_mgr && !app->cursor_shape_dev) {
+                app->cursor_shape_dev = wp_cursor_shape_manager_v1_get_pointer(
+                    app->cursor_shape_mgr, app->pointer);
+            }
         }
     } else if (!(caps & WL_SEAT_CAPABILITY_POINTER) && app->pointer) {
         if (app->ptr_bar) {
@@ -1663,7 +1674,9 @@ static void on_global(void *data, struct wl_registry *reg,
             app->seat_name = name;
             app->seat_ver = ver < 5 ? ver : 5;
             app->seat = wl_registry_bind(reg, name, &wl_seat_interface, app->seat_ver);
-            wl_seat_add_listener(app->seat, &seat_listener, app);
+            if (app->seat) {
+                wl_seat_add_listener(app->seat, &seat_listener, app);
+            }
         }
     } else if (strcmp(iface, wl_output_interface.name) == 0) {
         struct stb_output *out = NULL;
@@ -1709,7 +1722,7 @@ static void on_global(void *data, struct wl_registry *reg,
     } else if (strcmp(iface, wp_cursor_shape_manager_v1_interface.name) == 0) {
         if (!app->cursor_shape_mgr) {
             app->cursor_shape_mgr = wl_registry_bind(reg, name, &wp_cursor_shape_manager_v1_interface, 1);
-            if (app->pointer && !app->cursor_shape_dev) {
+            if (app->cursor_shape_mgr && app->pointer && !app->cursor_shape_dev) {
                 app->cursor_shape_dev = wp_cursor_shape_manager_v1_get_pointer(
                     app->cursor_shape_mgr, app->pointer);
             }
@@ -1789,6 +1802,46 @@ static int run_check_config(const char *cfg_path) {
     return 0;
 }
 
+static int acquire_instance_lock(bool *already_running) {
+    if (already_running) *already_running = false;
+    const char *xdg = getenv("XDG_RUNTIME_DIR");
+    if (!xdg || xdg[0] == '\0') return -1;
+    const char *wd = getenv("WAYLAND_DISPLAY");
+    if (!wd || wd[0] == '\0') wd = "wayland-0";
+
+    char safe_wd[64];
+    size_t si = 0;
+    for (size_t i = 0; wd[i] != '\0' && si + 1 < sizeof(safe_wd); i++) {
+        unsigned char c = (unsigned char)wd[i];
+        if (isalnum(c) || c == '-' || c == '_' || c == '.') {
+            safe_wd[si++] = (char)c;
+        } else {
+            safe_wd[si++] = '_';
+        }
+    }
+    safe_wd[si] = '\0';
+    if (safe_wd[0] == '\0' || strcmp(safe_wd, ".") == 0 || strcmp(safe_wd, "..") == 0) {
+        snprintf(safe_wd, sizeof(safe_wd), "wayland-0");
+    }
+
+    char lock_path[512];
+    int n = snprintf(lock_path, sizeof(lock_path), "%s/wls-topbar-%s.lock", xdg, safe_wd);
+    if (n <= 0 || (size_t)n >= sizeof(lock_path)) return -1;
+
+    int fd = open(lock_path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd < 0) return -1;
+    if (flock(fd, LOCK_EX | LOCK_NB) < 0) {
+        if (errno == EWOULDBLOCK || errno == EAGAIN) {
+            stb_log(STB_LOG_INFO, "another wls-topbar instance is already running for %s; exiting",
+                    safe_wd);
+            if (already_running) *already_running = true;
+        }
+        close(fd);
+        return -1;
+    }
+    return fd;
+}
+
 static void clamp_timeout_ms(int *cur, int cand) {
     if (cand < 0) return;
     if (*cur < 0 || cand < *cur) *cur = cand;
@@ -1826,13 +1879,24 @@ int main(int argc, char **argv) {
             standalone_cli = true;
         } else if (strcmp(argv[i], "--check-config") == 0) {
             check_config = true;
-        } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "--version") == 0) {
+        } else if (strcmp(argv[i], "-v") == 0 || strcmp(argv[i], "-V") == 0 ||
+                   strcmp(argv[i], "--version") == 0) {
             printf("wls-topbar %s\n", WLS_TOPBAR_VERSION);
             return 0;
         } else if (strcmp(argv[i], "-h") == 0 || strcmp(argv[i], "--help") == 0) {
-            fprintf(stderr,
-                    "Usage: wls-topbar [-c <config.conf>] [-s <wls-wm.sock>] [-o <output>]\n"
-                    "                  [--standalone] [--check-config] [-v|--version] [-h|--help]\n");
+            printf(
+                "Usage: wls-topbar [OPTIONS]\n"
+                "\n"
+                "Wayland Simple Topbar — minimal macOS-inspired Wayland top bar.\n"
+                "\n"
+                "Options:\n"
+                "  -c, --config PATH    Load configuration from PATH\n"
+                "  -s, --socket PATH    Connect to wls-wm IPC socket at PATH\n"
+                "  -o, --output NAME    Target a specific Wayland output (bypasses single-instance lock)\n"
+                "      --standalone     Disable wls-wm IPC and use ext-workspace/foreign-toplevel\n"
+                "      --check-config   Validate configuration and exit without connecting to Wayland\n"
+                "  -v, -V, --version    Print version and exit\n"
+                "  -h, --help           Print this help message and exit\n");
             return 0;
         } else {
             fprintf(stderr, "wls-topbar: unknown option '%s'\n", argv[i]);
@@ -1855,6 +1919,7 @@ int main(int argc, char **argv) {
     app.tfd = -1;
     app.rt_tfd = -1;
     app.sfd = -1;
+    app.lock_fd = -1;
     app.status_ifd = -1;
     app.status_wd = -1;
     app.ipc_retry_ms = 2000u;
@@ -1862,6 +1927,14 @@ int main(int argc, char **argv) {
     app.sock_override = sock_path;
     app.output_override = out_override;
     app.standalone_override = standalone_cli;
+
+    if (!out_override) {
+        bool already_running = false;
+        app.lock_fd = acquire_instance_lock(&already_running);
+        if (already_running) {
+            return 0;
+        }
+    }
 
     {
         sigset_t sig_mask;
@@ -1890,6 +1963,7 @@ int main(int argc, char **argv) {
         if (cfg_path) {
             stb_log(STB_LOG_ERROR, "failed to load explicit config '%s'", cfg_path);
             if (app.sfd >= 0) close(app.sfd);
+            if (app.lock_fd >= 0) close(app.lock_fd);
             stb_config_free(&app.config);
             return 1;
         }
@@ -1901,6 +1975,7 @@ int main(int argc, char **argv) {
     app.renderer = stb_renderer_create(&app.config);
     if (!app.renderer) {
         if (app.sfd >= 0) close(app.sfd);
+        if (app.lock_fd >= 0) close(app.lock_fd);
         stb_config_free(&app.config);
         return 1;
     }
@@ -1915,44 +1990,59 @@ int main(int argc, char **argv) {
         app.ipc_retry_ms *= 2u;
     }
 
+    bool interrupted = false;
     for (int attempt = 0; attempt < 5; attempt++) {
         app.display = wl_display_connect(NULL);
         if (app.display) break;
+        if (g_stop) {
+            interrupted = true;
+            break;
+        }
         if (attempt + 1 < 5) {
-            if (g_stop) break;
             stb_log(STB_LOG_DEBUG, "wl_display_connect() attempt %d/5 failed (%s), retrying in 100ms",
                     attempt + 1, strerror(errno));
             if (app.sfd >= 0) {
                 struct pollfd spfd = { .fd = app.sfd, .events = POLLIN };
                 if (poll(&spfd, 1, 100) > 0) {
                     struct signalfd_siginfo ssi;
-                    bool stop_now = false;
                     while (read(app.sfd, &ssi, sizeof(ssi)) == (ssize_t)sizeof(ssi)) {
                         if (ssi.ssi_signo == SIGINT || ssi.ssi_signo == SIGTERM) {
-                            stop_now = true;
+                            interrupted = true;
                         }
                     }
-                    if (stop_now) break;
+                    if (interrupted) break;
                 }
             } else {
                 struct timespec ts = { .tv_sec = 0, .tv_nsec = 100 * 1000 * 1000L };
                 (void)nanosleep(&ts, NULL);
+                if (g_stop) {
+                    interrupted = true;
+                    break;
+                }
             }
         }
     }
     if (!app.display) {
-        stb_log(STB_LOG_ERROR, "failed to connect to Wayland display: %s", strerror(errno));
+        if (!interrupted) {
+            stb_log(STB_LOG_ERROR, "failed to connect to Wayland display: %s", strerror(errno));
+        }
         close_status_watch(&app);
         if (app.sfd >= 0) close(app.sfd);
+        if (app.lock_fd >= 0) close(app.lock_fd);
         if (app.wl_wm) stb_wl_wm_destroy(app.wl_wm);
         stb_sysinfo_destroy(&app.sys);
         stb_ipc_disconnect(&app.ipc);
         stb_renderer_destroy(app.renderer);
         stb_config_free(&app.config);
-        return 1;
+        return interrupted ? 0 : 1;
     }
 
     app.registry = wl_display_get_registry(app.display);
+    if (!app.registry) {
+        stb_log(STB_LOG_ERROR, "wl_display_get_registry() failed");
+        exit_code = 1;
+        goto cleanup;
+    }
     wl_registry_add_listener(app.registry, &reg_listener, &app);
     wl_display_roundtrip(app.display);
     if (app.output_count > 0) {
@@ -1998,9 +2088,9 @@ int main(int argc, char **argv) {
         stb_sysinfo_probe_mic_async(&app.sys);
     }
 
-    /* Timerfd: 1s when show_seconds is enabled, cpu_interval (default 5s) otherwise */
+    /* One-shot wall-clock-aligned timerfd (re-armed after every tick) */
     app.tfd = timerfd_create(CLOCK_MONOTONIC, TFD_NONBLOCK | TFD_CLOEXEC);
-    update_timerfd(app.tfd, app.show_seconds, app.config.cpu_interval);
+    update_timerfd(app.tfd, &app.config, app.show_seconds);
 
     /* Realtime cancel-on-set timerfd: wakes immediately on suspend/resume, NTP, or DST jump */
     app.rt_tfd = timerfd_create(CLOCK_REALTIME, TFD_NONBLOCK | TFD_CLOEXEC);
@@ -2160,8 +2250,7 @@ int main(int argc, char **argv) {
         if (stb_ipc_has_pending(&app.ipc) || g_reload || g_refresh) {
             clamp_timeout_ms(&poll_timeout_ms, 0);
         }
-        if (app.config.use_ipc && !app.standalone_override &&
-            app.ipc.fd < 0 && app.ipc_next_retry_ms > 0) {
+        if (should_poll_ipc_reconnect(&app) && app.ipc_next_retry_ms > 0) {
             uint64_t now_pre = monotonic_ms();
             uint64_t rem_u = (app.ipc_next_retry_ms > now_pre)
                 ? (app.ipc_next_retry_ms - now_pre) : 0u;
@@ -2268,9 +2357,9 @@ int main(int argc, char **argv) {
                     mark_all_bars_right_redraw(&app);
                 }
             }
-            /* Re-attempt wls-wm IPC reconnect with exponential backoff (disabled in standalone mode) */
-            if (app.config.use_ipc && !app.standalone_override &&
-                app.ipc.fd < 0 && now_chk >= app.ipc_next_retry_ms) {
+            /* Re-attempt wls-wm IPC reconnect with exponential backoff
+             * (paused when standalone protocols are active unless socket is explicit) */
+            if (should_poll_ipc_reconnect(&app) && now_chk >= app.ipc_next_retry_ms) {
                 if (stb_ipc_connect(&app.ipc, app.sock_override)) {
                     app.ipc_retry_ms = 2000u;
                     app.ipc_next_retry_ms = 0;
@@ -2290,7 +2379,7 @@ int main(int argc, char **argv) {
             ssize_t rn = read(app.rt_tfd, &exp, sizeof(exp));
             if (rn > 0 || (rn < 0 && errno == ECANCELED)) {
                 arm_realtime_cancel_timer(app.rt_tfd);
-                update_timerfd(app.tfd, app.show_seconds, app.config.cpu_interval);
+                update_timerfd(app.tfd, &app.config, app.show_seconds);
                 uint64_t now_ms = monotonic_ms();
                 app.last_sys_update_ms = now_ms;
                 bool probe_audio = app.config.show_volume || app.config.show_mic;
@@ -2362,6 +2451,7 @@ int main(int argc, char **argv) {
         if (idx_tfd != (nfds_t)-1 && (pfds[idx_tfd].revents & POLLIN)) {
             uint64_t exp = 0;
             if (read(app.tfd, &exp, sizeof(exp)) > 0) {
+                update_timerfd(app.tfd, &app.config, app.show_seconds);
                 uint64_t now_ms = monotonic_ms();
                 reap_hook_pids(&app);
                 bool vol_changed = stb_sysinfo_poll_volume(&app.sys);
@@ -2421,6 +2511,7 @@ cleanup:
     if (app.tfd >= 0) close(app.tfd);
     if (app.rt_tfd >= 0) close(app.rt_tfd);
     if (app.sfd >= 0) close(app.sfd);
+    if (app.lock_fd >= 0) close(app.lock_fd);
     for (int i = 0; i < app.output_count; i++) {
         if (app.outputs[i].bar) {
             destroy_bar(app.outputs[i].bar);

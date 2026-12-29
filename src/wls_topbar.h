@@ -1,13 +1,14 @@
 #ifndef WLS_TOPBAR_H
 #define WLS_TOPBAR_H
 
-#define WLS_TOPBAR_VERSION "0.13.0"
+#define WLS_TOPBAR_VERSION "0.14.0"
 
 #include <limits.h>
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/types.h>
+#include <time.h>
 
 #define STB_MAX_WORKSPACES 16
 #define STB_MAX_HITBOXES   32
@@ -35,6 +36,10 @@ void stb_log(enum stb_log_level level, const char *fmt, ...);
 struct stb_color {
     uint8_t r, g, b, a;
 };
+
+static inline bool stb_color_is_light(struct stb_color c) {
+    return (299u * (unsigned)c.r + 587u * (unsigned)c.g + 114u * (unsigned)c.b) >= 128000u;
+}
 
 /* ---------- Configuration ---------- */
 
@@ -88,7 +93,13 @@ void stb_config_init_defaults(struct stb_config *cfg);
 void stb_config_free(struct stb_config *cfg);
 bool stb_config_load_file(struct stb_config *cfg, const char *path);
 bool stb_config_load_auto(struct stb_config *cfg, const char *override_path);
+bool stb_expand_path(const char *raw, char *out, size_t cap);
 void stb_splice_clock_seconds(const char *fmt, char *out, size_t cap);
+int stb_effective_poll_interval(const struct stb_config *cfg, bool show_seconds);
+void stb_compute_next_timer_delay(const struct timespec *now_rt,
+                                  bool show_seconds,
+                                  int effective_poll_sec,
+                                  struct timespec *out_delay);
 
 /* ---------- Live wls-wm IPC State ---------- */
 
@@ -121,6 +132,7 @@ struct stb_wm_state {
     bool has_urgent;
     int workspace_index;
     int workspace_count;
+    int scratchpad_count;
 
     bool has_output_info;
     char output_name[32];
@@ -294,6 +306,11 @@ bool stb_sysinfo_poll_netlink(struct stb_sysinfo *si);
 bool stb_sysinfo_flush_netlink(struct stb_sysinfo *si);
 int stb_sysinfo_next_timeout_ms(const struct stb_sysinfo *si);
 void stb_sysinfo_sync_netlink(struct stb_sysinfo *si, bool enable);
+#ifdef STB_TESTING
+bool stb_sysinfo_test_parse_wpctl(struct stb_sysinfo *si, const char *buf);
+bool stb_sysinfo_test_parse_wpctl_mic(struct stb_sysinfo *si, const char *buf);
+void stb_sysinfo_test_scan_power_supply(struct stb_sysinfo *si, const char *root);
+#endif
 
 /* ---------- Standalone Wayland WM Protocols (ext-workspace-v1 + wlr-foreign-toplevel) ---------- */
 
@@ -309,6 +326,9 @@ bool stb_wl_wm_activate_workspace(struct stb_wl_wm *wm, int index);
 #ifdef STB_TESTING
 void stb_wl_wm_test_set_ws(struct stb_wl_wm *wm, int slot, const char *name,
                            uint32_t state, bool has_coord, uint32_t coord_x);
+void stb_wl_wm_test_set_ws_xy(struct stb_wl_wm *wm, int slot, const char *name,
+                              uint32_t state, bool has_coord, uint32_t coord_x,
+                              uint32_t coord_y);
 void stb_wl_wm_test_set_toplevel(struct stb_wl_wm *wm, int slot, const char *app_id,
                                  const char *title, bool activated, bool maximized,
                                  bool fullscreen);
@@ -332,6 +352,8 @@ enum stb_hit_kind {
     STB_HIT_BATTERY,
     STB_HIT_KB_LAYOUT,
     STB_HIT_STATUS,
+    STB_HIT_OUTPUT,
+    STB_HIT_SCRATCHPAD,
 };
 
 struct stb_hitbox {
